@@ -52,7 +52,20 @@ Production observations include a handled idle database connection error whose c
 
 `/api/health/ready` and `/maintenance` are not public: production requires `Authorization: Bearer <HEALTH_TOKEN>` (404 otherwise, and fail-closed when the token is unset). Generate a random token of at least 32 bytes, add it as the API Worker secret `HEALTH_TOKEN` and as the GitHub Actions secret `HEALTH_TOKEN` used by Production health, and export it when running `scripts/check-production.mjs` locally or through the release guard. `/api/health/live` stays public.
 
-`/api/health/maintenance` returns 503 when expiry has no successful pass in ten minutes, inventory has no success in three hours, any active service lacks an open departure beyond 27 days, or a HELD row is overdue by more than five minutes. Expiry runs every minute; inventory at minute 17 UTC each hour. Startup priming performs real work while Cron configuration propagates; observe later heartbeats rather than writing a fake success. Cron changes can take up to 15 minutes to propagate. A bounded expiry sweep handles ten trips; renewal inserts at most five complete departures. Monitor backlog/horizon before increasing those bounds.
+`/api/health/maintenance` returns 503 when expiry, payments or notifications have no successful pass in three and a half hours, inventory has no success in 26 hours, any active service lacks an open departure beyond 27 days, a HELD row is overdue by more than five minutes, or queued payment or email work is more than 180 seconds overdue. The minute cron is gated (see "Database compute budget"); inventory renews daily at 21:17 UTC and repeats bounded batches to catch up after missed days. Startup priming performs real work while Cron configuration propagates; observe later heartbeats rather than writing a fake success. Cron changes can take up to 15 minutes to propagate. A bounded expiry sweep handles ten trips; renewal inserts at most five complete departures. Monitor backlog/horizon before increasing those bounds.
+
+## Database compute budget
+
+Neon's free plan allows 100 CU-hours per project per month and suspends the compute after five idle minutes. A database that is queried every few minutes never suspends: at 0.25 CU that is 6 CU-hours a day, so the allowance runs out after about 17 days and the site goes down until the monthly reset. That is what happened in November 2026, when the minute cron queried the database every minute.
+
+Anything that runs without a visitor must therefore leave the database idle:
+
+- The minute cron reads a Workers KV gate (`MAINTENANCE_GATE`) before connecting. Successful `POST`/`PATCH` requests under `/api/v1/holds`, `/api/v1/bookings` and `/api/webhooks` mark work pending; each pass records the earliest due work (hold expiry, payment job, email, crashed lease). It connects only when work is pending or due, and at least every three hours as a safety pass. If KV is unavailable it runs anyway.
+- Inventory renews once a day.
+- Settled and abandoned checkouts get a safety read every three hours; unresolved checkouts poll every 30 seconds for their first hour, then hourly.
+- Production health runs every three hours, because each run queries the database.
+
+Idle, this wakes the database roughly 15 to 20 times a day, about 10 to 15 CU-hours a month, leaving most of the allowance for visitors. Operator jobs that bypass the API, such as `scripts/cancel-trip.ts`, are picked up by the next safety pass. Before adding anything scheduled, polling or monitoring, work out how often it would wake the database.
 
 No offsite backup service, field latency SLO, paid Cloudflare plan or automatic provider reconciliation is implied by this baseline. See [P0 evidence](p0-hardening.md), [performance](p0-performance.md) and [recovery](recovery.md).
 
@@ -66,14 +79,14 @@ No offsite backup service, field latency SLO, paid Cloudflare plan or automatic 
 
 ## Payment recovery — test checkout
 
-The minute cron runs bounded payment jobs after expiry. A request wakeup targets
+The gated minute cron runs bounded payment jobs after expiry. A request wakeup targets
 only its trusted checkout/inbox UUID; it cannot spend its budget on older jobs.
 The durable queue claims up to six jobs per scheduled pass, with 45-second fenced
 leases, SKIP LOCKED and bounded error backoff. This is a measured portfolio
 baseline, not unlimited throughput. Observe queue age before increasing bounds.
 
-Maintenance health now also requires a payment success heartbeat within ten
-minutes when provider recovery is configured, no failed jobs/open cases and oldest
+Maintenance health now also requires a payment success heartbeat within three
+and a half hours when provider recovery is configured, no failed jobs/open cases and oldest
 queued work less than 180 seconds overdue. Admission can be disabled without
 stopping recovery. The same external health workflow and native error monitor
 cover these signals. Unknown refunds/orders are deliberately visible failures.

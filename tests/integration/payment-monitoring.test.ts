@@ -17,7 +17,7 @@ test('payment worker freshness is measured by real work and remains required wit
   ).rows[0];
   try {
     await owner.query(
-      "INSERT INTO maintenance_jobs(name,last_succeeded_at) VALUES('payments',clock_timestamp()-interval '11 minutes') ON CONFLICT(name) DO UPDATE SET last_succeeded_at=excluded.last_succeeded_at",
+      "INSERT INTO maintenance_jobs(name,last_succeeded_at) VALUES('payments',clock_timestamp()-interval '4 hours') ON CONFLICT(name) DO UPDATE SET last_succeeded_at=excluded.last_succeeded_at",
     );
     expect((await maintenanceHealth(runtime.db, true)).paymentsFresh).toBe(
       false,

@@ -7,7 +7,7 @@ test('scheduled publication is atomic, bounded and duplicate-safe; incomplete la
   const service = `fixture-${randomUUID()}`;
   const invoke = () =>
     fetch(
-      'http://localhost:8787/cdn-cgi/local/scheduled?cron=17+*+*+*+*&format=json',
+      'http://localhost:8787/cdn-cgi/local/scheduled?cron=17+21+*+*+*&format=json',
     );
   try {
     await owner.query(
@@ -37,7 +37,8 @@ test('scheduled publication is atomic, bounded and duplicate-safe; incomplete la
       [service],
     );
     expect(counts.rows[0].trips).toBeGreaterThan(0);
-    expect(counts.rows[0].trips).toBeLessThanOrEqual(10);
+    // Daily renewal repeats bounded batches to catch up, never past the horizon.
+    expect(counts.rows[0].trips).toBeLessThanOrEqual(30);
     expect(counts.rows[0].departures).toBe(counts.rows[0].trips);
     expect(counts.rows[0].complete).toBe(true);
     const before = counts.rows[0].trips;

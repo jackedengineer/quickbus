@@ -263,6 +263,24 @@ test('an authorized payment on an ended booking keeps polling and opens a case a
   }
 });
 
+test('an unresolved payment older than an hour backs off to hourly polling', async () => {
+  const f = await paymentFixture();
+  try {
+    await endBooking(f);
+    await f.owner.query(
+      "UPDATE checkout_attempts SET created_at=clock_timestamp()-interval '2 hours' WHERE id=$1",
+      [f.checkout],
+    );
+    const { seconds } = await reconcileOnce(f, providerOrder(f, 'attempted'), [
+      { ...f.payment, status: 'authorized', captured: false },
+    ]);
+    expect(seconds).toBeGreaterThan(3500);
+    expect(seconds).toBeLessThanOrEqual(3600);
+  } finally {
+    await f.close();
+  }
+});
+
 test('settled orders back off and finish the safety window without false ambiguity alerts', async () => {
   const f = await paymentFixture();
   try {

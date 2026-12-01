@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-export function renewalQuery(days = 30, batch = 5) {
+export const RENEWAL_BATCH = 5;
+
+export function renewalQuery(days = 30, batch = RENEWAL_BATCH) {
   if (
     !Number.isInteger(days) ||
     days < 1 ||

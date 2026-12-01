@@ -2,6 +2,7 @@ import type { Database } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 import { sweepExpiredHolds } from './expiry';
 import { renewInventory } from './inventory';
+import { SAFETY_INTERVAL_MS } from './maintenance-gate';
 import type { NotificationEnvironment } from './notification-email';
 import { notificationHealth } from './notification-queue';
 import { runBookingNotifications } from './notifications';
@@ -90,6 +91,11 @@ export async function maintenanceHealth(
   db: Database,
   paymentsConfigured = false,
 ) {
+  // The minute jobs touch the database only when work is due, and at least once
+  // per safety interval. Due work is held to its own limits below (overdue holds,
+  // oldest queued payment or email), so freshness only needs to catch a stopped
+  // scheduler. Inventory renews daily.
+  const freshFor = sql`${`${(SAFETY_INTERVAL_MS + 30 * 60 * 1000) / 60000} minutes`}::interval`;
   const result = await db.execute<{
     expiryFresh: boolean;
     inventoryFresh: boolean;
@@ -98,13 +104,13 @@ export async function maintenanceHealth(
     paymentsFresh: boolean;
     notificationsFresh: boolean;
   }>(sql`SELECT
-    coalesce((SELECT last_succeeded_at>clock_timestamp()-interval '10 minutes' FROM maintenance_jobs WHERE name='notifications'),false) AS "notificationsFresh",
-    coalesce((SELECT last_succeeded_at>clock_timestamp()-interval '10 minutes' FROM maintenance_jobs WHERE name='expiry'),false) AS "expiryFresh",
-    coalesce((SELECT last_succeeded_at>clock_timestamp()-interval '3 hours' FROM maintenance_jobs WHERE name='inventory'),false) AS "inventoryFresh",
+    coalesce((SELECT last_succeeded_at>clock_timestamp()-${freshFor} FROM maintenance_jobs WHERE name='notifications'),false) AS "notificationsFresh",
+    coalesce((SELECT last_succeeded_at>clock_timestamp()-${freshFor} FROM maintenance_jobs WHERE name='expiry'),false) AS "expiryFresh",
+    coalesce((SELECT last_succeeded_at>clock_timestamp()-interval '26 hours' FROM maintenance_jobs WHERE name='inventory'),false) AS "inventoryFresh",
     coalesce((SELECT bool_and(coalesce(latest.departure>clock_timestamp()+interval '27 days',false))
       FROM inventory_services s LEFT JOIN LATERAL (SELECT max(departure_at) departure FROM trips WHERE source_service_id=s.id AND sales_state='OPEN') latest ON true WHERE s.active),false) AS "horizonHealthy",
     (SELECT count(*)::int FROM bookings WHERE status IN ('HELD','PAYMENT_PENDING') AND expires_at<clock_timestamp()-interval '5 minutes') AS "overdueHolds",
-    (NOT ${paymentsConfigured} OR coalesce((SELECT last_succeeded_at>clock_timestamp()-interval '10 minutes' FROM maintenance_jobs WHERE name='payments'),false)) AS "paymentsFresh"`);
+    (NOT ${paymentsConfigured} OR coalesce((SELECT last_succeeded_at>clock_timestamp()-${freshFor} FROM maintenance_jobs WHERE name='payments'),false)) AS "paymentsFresh"`);
   const values = result.rows[0];
   const payments = await paymentJobHealth(db);
   const notifications = await notificationHealth(db);

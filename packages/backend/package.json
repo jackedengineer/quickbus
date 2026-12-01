@@ -9,6 +9,7 @@
     "./context": "./src/context.ts",
     "./telemetry": "./src/telemetry.ts",
     "./maintenance": "./src/maintenance.ts",
+    "./maintenance-gate": "./src/maintenance-gate.ts",
     "./payment-worker": "./src/payment-worker.ts"
   },
   "dependencies": {

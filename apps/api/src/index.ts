@@ -3,6 +3,12 @@ import { httpServerHandler } from 'cloudflare:node';
 import { createApp } from '@kwikbus/backend/app';
 import { type AppEnvironment, requestContext } from '@kwikbus/backend/context';
 import { runMaintenanceJobs } from '@kwikbus/backend/maintenance';
+import {
+  type GateStore,
+  maintenanceDue,
+  markWorkPending,
+  scheduleNextRun,
+} from '@kwikbus/backend/maintenance-gate';
 import { runPaymentJobs } from '@kwikbus/backend/payment-worker';
 import {
   observeRequest,
@@ -11,6 +17,30 @@ import {
 } from '@kwikbus/backend/telemetry';
 import { createDatabase } from '@kwikbus/db';
 import { validateEnvironment } from './environment';
+
+type ApiEnvironment = AppEnvironment & { MAINTENANCE_GATE?: KVNamespace };
+const MINUTE_JOBS = '* * * * *';
+const DAILY_INVENTORY = '17 21 * * *';
+
+function gateStore(environment: ApiEnvironment): GateStore | null {
+  const kv = environment.MAINTENANCE_GATE;
+  return kv
+    ? {
+        get: (key) => kv.get(key),
+        put: (key, value) => kv.put(key, value),
+        delete: (key) => kv.delete(key),
+      }
+    : null;
+}
+
+// Requests that can create background work: holds and their expiry, checkout and
+// payment jobs, webhook intake, cancellations and their refunds and emails.
+const producesWork = (request: Request, response: Response) =>
+  response.ok &&
+  request.method !== 'GET' &&
+  /^\/api\/(v1\/(holds|bookings)|webhooks)(\/|$)/.test(
+    new URL(request.url).pathname,
+  );
 
 const app = createApp();
 app.listen(3001);
@@ -22,7 +52,7 @@ if (!handleHttp)
 const api = {
   async fetch(
     request: Request<unknown, IncomingRequestCfProperties>,
-    environment: AppEnvironment,
+    environment: ApiEnvironment,
     executionContext: ExecutionContext,
   ) {
     if (new URL(request.url).pathname === '/api/health/live') {
@@ -40,6 +70,14 @@ const api = {
         { db: database.db, environment },
         () => handleHttp(request, environment, executionContext),
       );
+      const gate = gateStore(environment);
+      if (gate && producesWork(request, response))
+        executionContext.waitUntil(
+          // The database commit happened inside the request, before this write.
+          markWorkPending(gate).catch(() =>
+            reportFailure('maintenance_gate_unavailable'),
+          ),
+        );
       if (
         response.ok &&
         ((request.method === 'GET' &&
@@ -96,16 +134,20 @@ const api = {
 export default {
   async scheduled(
     controller: ScheduledController,
-    environment: AppEnvironment,
+    environment: ApiEnvironment,
   ) {
     validateEnvironment(environment);
     const job =
-      controller.cron === '* * * * *'
+      controller.cron === MINUTE_JOBS
         ? 'expiry'
-        : controller.cron === '17 * * * *'
+        : controller.cron === DAILY_INVENTORY
           ? 'inventory'
           : null;
     if (!job) throw new Error('Unknown maintenance schedule.');
+    const gate = job === 'expiry' ? gateStore(environment) : null;
+    // Ask the gate before opening a connection, so an idle minute never wakes the
+    // database. If the gate itself is unavailable, run: correctness over cost.
+    if (gate && !(await maintenanceDue(gate).catch(() => true))) return;
     const runId = crypto.randomUUID();
     const database = createDatabase(
       environment.DATABASE_URL,
@@ -120,6 +162,10 @@ export default {
         environment,
       );
     } finally {
+      if (gate)
+        await scheduleNextRun(gate, database.db).catch(() =>
+          reportFailure('maintenance_gate_unavailable'),
+        );
       await database.close();
     }
   },

@@ -66,7 +66,9 @@ export async function finishPaymentJob(
 ) {
   if (
     delaySeconds !== undefined &&
-    (!Number.isInteger(delaySeconds) || delaySeconds < 1 || delaySeconds > 3600)
+    (!Number.isInteger(delaySeconds) ||
+      delaySeconds < 1 ||
+      delaySeconds > 10800)
   )
     throw new Error('Invalid payment job delay.');
   const result = await tx.execute(sql`UPDATE payment_jobs SET

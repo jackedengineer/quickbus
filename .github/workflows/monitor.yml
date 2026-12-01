@@ -1,7 +1,9 @@
 name: Production health
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    # Each run queries the database, waking it if it has scaled to zero. Neon's free
+    # plan allows 100 CU-hours a month, so probe every three hours, not every 15 min.
+    - cron: '7 */3 * * *'
   workflow_dispatch:
     inputs:
       failure_drill:

@@ -8,6 +8,9 @@
     "redact_query_string": true,
     "logs": { "enabled": true, "invocation_logs": false }
   },
+  "kv_namespaces": [
+    { "binding": "MAINTENANCE_GATE", "id": "5de1b9d926fc4731878abdaf7baec0ac" }
+  ],
   "vars": {
     "APP_ORIGIN": "http://localhost:3000",
     "DEPLOYMENT_ENV": "development"
@@ -15,7 +18,13 @@
   "env": {
     "production": {
       "name": "kwikbus-api",
-      "triggers": { "crons": ["* * * * *", "17 * * * *"] },
+      "triggers": { "crons": ["* * * * *", "17 21 * * *"] },
+      "kv_namespaces": [
+        {
+          "binding": "MAINTENANCE_GATE",
+          "id": "5de1b9d926fc4731878abdaf7baec0ac"
+        }
+      ],
       "workers_dev": false,
       "preview_urls": false,
       "placement": { "region": "aws:ap-southeast-1" },

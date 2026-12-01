@@ -172,11 +172,20 @@ Because indefinite provider key retention is not established, an uncertain submi
 recovers by reads and opens a review case rather than issuing another mutation.
 Cases, backlog age, exhausted jobs and the recovery heartbeat affect health.
 Reconciliation reads every 30 seconds only while the booking is live or a payment
-is in flight. Settled orders and abandoned or failed checkouts on ended bookings
-receive hourly safety reads for thirty days. Only unresolved exposure at that
+is in flight, and only for the checkout's first hour; after that an unresolved
+checkout is polled hourly so it cannot keep a scale-to-zero database awake.
+Settled orders and abandoned or failed checkouts on ended bookings receive a
+safety read every three hours for thirty days. Only unresolved exposure at that
 boundary (a paid order that isn't settled, or a payment still in flight) retains a
 case; an abandoned checkout owes nothing. Signed intake remains active after that
 window.
+
+Scheduled work must let the database scale to zero. Neon's free plan allows 100
+CU-hours a month and suspends after five idle minutes, so a minute cron that
+queries every time exhausts it in about 17 days. The cron asks a Workers KV gate
+first and connects only when work is pending or due, or for a three-hourly
+safety pass; inventory renews daily and the external monitor runs every three
+hours. See [Database compute budget](operations.md#database-compute-budget).
 
 Deploy payment-aware code with admission disabled before enabling test checkout,
 so a compatible Worker rollback exists. Disabling admission preserves secrets,

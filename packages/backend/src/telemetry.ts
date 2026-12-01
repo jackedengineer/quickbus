@@ -53,7 +53,10 @@ export function requestId() {
   return store.getStore()?.requestId;
 }
 export function reportFailure(
-  event: 'request_failed' | 'worker_dependency_failed',
+  event:
+    | 'request_failed'
+    | 'worker_dependency_failed'
+    | 'maintenance_gate_unavailable',
   databaseCode?: string,
 ) {
   const value = store.getStore();

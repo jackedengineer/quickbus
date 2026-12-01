@@ -1,4 +1,4 @@
-import type { Database } from '@kwikbus/db';
+import type { Database, Transaction } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 import { lockTrip } from './commands';
 import {
@@ -13,6 +13,21 @@ import {
   paymentCase,
 } from './payment-state';
 import { type RazorpayEnvironment, razorpay } from './razorpay';
+
+// Unresolved checkouts are polled quickly at first, then hourly. A checkout that
+// stays unresolved (an order whose creation response was lost, a payment left
+// authorized) must not keep a scale-to-zero database awake for days; its open
+// case is what asks for attention, not the polling rate.
+async function followUpSeconds(
+  db: Database | Transaction,
+  checkoutId: string,
+  fast: number,
+) {
+  const result = await db.execute<{ stale: boolean }>(
+    sql`SELECT created_at<clock_timestamp()-interval '1 hour' AS stale FROM checkout_attempts WHERE id=${checkoutId}`,
+  );
+  return result.rows[0]?.stale ? 3600 : fast;
+}
 
 export async function reconcileCheckout(
   db: Database,
@@ -55,7 +70,13 @@ export async function reconcileCheckout(
             'ORDER_AMBIGUOUS',
             checkout.id,
           );
-        if (!(await finishPaymentJob(tx, job, 30)))
+        if (
+          !(await finishPaymentJob(
+            tx,
+            job,
+            await followUpSeconds(tx, checkout.id, 30),
+          ))
+        )
           throw new StalePaymentLease();
       }
     });
@@ -69,7 +90,9 @@ export async function reconcileCheckout(
         !(await finishPaymentJob(
           tx,
           job,
-          checkout.state === 'PENDING' ? 5 : undefined,
+          checkout.state === 'PENDING'
+            ? await followUpSeconds(tx, checkout.id, 5)
+            : undefined,
         ))
       )
         throw new StalePaymentLease();
@@ -127,10 +150,11 @@ export async function reconcileCheckout(
     const booking = await tx.execute<{ live: boolean }>(
       sql`SELECT status IN ('HELD','PAYMENT_PENDING') AS live FROM bookings WHERE id=${checkout.bookingId}`,
     );
-    // Poll quickly only while something can still happen. Otherwise keep an hourly
-    // safety read for surprising later captures; signed events still wake their own
-    // durable inbox immediately. A permanent 30-second poll for every abandoned
-    // checkout would saturate the bounded queue for 30 days.
+    // Poll quickly only while something can still happen. Otherwise keep a safety
+    // read every three hours for surprising later captures; signed events still
+    // wake their own durable inbox immediately. A permanent 30-second poll for every
+    // abandoned checkout would saturate the bounded queue for 30 days, and anything
+    // more frequent keeps waking a database that should scale to zero.
     const quiet = settled || (nothingOwed && !booking.rows[0]?.live);
     // At the automatic window boundary retain an actionable case for real exposure,
     // never erase it. An abandoned checkout has nothing for anyone to act on.
@@ -146,7 +170,13 @@ export async function reconcileCheckout(
           checkout.id,
         );
       if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
-    } else if (!(await finishPaymentJob(tx, job, quiet ? 3600 : 30)))
+    } else if (
+      !(await finishPaymentJob(
+        tx,
+        job,
+        quiet ? 10800 : await followUpSeconds(tx, checkout.id, 30),
+      ))
+    )
       throw new StalePaymentLease();
   });
 }
