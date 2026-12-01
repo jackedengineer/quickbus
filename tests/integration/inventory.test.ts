@@ -41,7 +41,17 @@ test('scheduled publication is atomic, bounded and duplicate-safe; incomplete la
     expect(counts.rows[0].trips).toBeLessThanOrEqual(30);
     expect(counts.rows[0].departures).toBe(counts.rows[0].trips);
     expect(counts.rows[0].complete).toBe(true);
-    const before = counts.rows[0].trips;
+    // Renewal now catches up to the full horizon, so free the last departures to
+    // give the faulted run something to publish.
+    await owner.query(
+      'DELETE FROM trip_seats WHERE trip_id IN(SELECT id FROM trips WHERE source_service_id=$1 ORDER BY departure_at DESC LIMIT 5)',
+      [service],
+    );
+    await owner.query(
+      'DELETE FROM trips WHERE id IN(SELECT id FROM trips WHERE source_service_id=$1 ORDER BY departure_at DESC LIMIT 5)',
+      [service],
+    );
+    const before = counts.rows[0].trips - 5;
     // Fault is scoped to this synthetic service only; guard prevents production.
     await owner.query(`CREATE FUNCTION p0_inventory_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       IF NEW.seat_label='1B' AND EXISTS(SELECT 1 FROM trips WHERE id=NEW.trip_id AND source_service_id='${service}') THEN
