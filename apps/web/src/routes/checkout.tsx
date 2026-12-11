@@ -5,16 +5,13 @@ import {
   checkoutSdk,
   type PaymentState,
 } from '../features/razorpay-checkout';
+import { isId, textIf } from '../features/search-params';
 
 // This document is disposable. SDK globals, provider frames and event listeners
 // cannot survive a close/reopen or leak into the ticket/history document.
 export const Route = createFileRoute('/checkout')({
   validateSearch: (input: Record<string, unknown>) => ({
-    bookingId:
-      typeof input.bookingId === 'string' &&
-      /^[0-9a-f-]{36}$/i.test(input.bookingId)
-        ? input.bookingId
-        : '',
+    bookingId: textIf(input.bookingId, isId) ?? '',
   }),
   component: HostedCheckout,
 });
