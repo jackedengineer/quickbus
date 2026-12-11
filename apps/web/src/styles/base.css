@@ -1,20 +1,17 @@
 @font-face {
   font-family: Roboto;
-  font-style: normal;
   font-display: swap;
   font-weight: 400;
   src: url("/fonts/roboto-400.woff2") format("woff2");
 }
 @font-face {
   font-family: Roboto;
-  font-style: normal;
   font-display: swap;
   font-weight: 500;
   src: url("/fonts/roboto-500.woff2") format("woff2");
 }
 @font-face {
   font-family: Roboto;
-  font-style: normal;
   font-display: swap;
   font-weight: 700;
   src: url("/fonts/roboto-700.woff2") format("woff2");
@@ -42,13 +39,11 @@
 body {
   margin: 0;
 }
+a,
 button,
 input,
 select {
   font: inherit;
-  color: inherit;
-}
-a {
   color: inherit;
 }
 button {
@@ -139,9 +134,6 @@ h2,
 h3,
 p {
   margin-top: 0;
-}
-p {
-  line-height: 1.5;
 }
 h1,
 h2,

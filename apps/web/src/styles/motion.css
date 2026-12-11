@@ -11,24 +11,16 @@
       background-color 120ms ease-out,
       box-shadow 120ms ease-out,
       scale 100ms ease-out;
-  }
-  .search-submit:active:not(:disabled),
-  .auth-submit:active:not(:disabled),
-  .google-button:active:not(:disabled),
-  .drawer-footer > button:active:not(:disabled),
-  .booking-card > button:active:not(:disabled),
-  .review-form > .continue-button:active:not(:disabled) {
-    scale: 0.96;
+    &:active:not(:disabled) {
+      scale: 0.96;
+    }
   }
   .dialog[open] {
-    opacity: 1;
-    transform: none;
     transition:
       opacity 160ms ease-out,
       transform 160ms ease-out;
   }
   .dialog[open]::backdrop {
-    opacity: 1;
     transition: opacity 120ms ease-out;
   }
   @starting-style {

@@ -56,9 +56,6 @@
     flex-direction: column;
     gap: 8px;
   }
-  .ticket-print {
-    align-self: flex-start;
-  }
 }
 @media print {
   @page {
@@ -68,12 +65,9 @@
     background: white;
     color: black;
   }
-  body > div,
-  main,
   .review-content {
     max-width: none;
     margin: 0;
-    padding: 0;
   }
   header,
   footer,
@@ -110,7 +104,6 @@
   border-radius: 8px;
 }
 .cancellation-panel h2 {
-  margin-top: 0;
   font-size: 20px;
 }
 .cancellation-actions {
@@ -128,9 +121,7 @@
   padding: 12px 16px;
   border: 1px solid #a22626;
   border-radius: 4px;
-  font: inherit;
   font-weight: 700;
-  cursor: pointer;
 }
 .cancel-confirm:hover {
   background: #861f1f;

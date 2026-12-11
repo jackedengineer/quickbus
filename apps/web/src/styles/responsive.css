@@ -1,3 +1,18 @@
+@media (min-width: 1200px) {
+  .compact .brand {
+    left: 2px;
+    transform: none;
+  }
+  .compact .header-widgets {
+    right: 0;
+  }
+  .results-search .trip-type {
+    margin-bottom: 21px;
+  }
+  .results-search .automatic .search-fields {
+    grid-template-columns: 5fr 3.03fr 1.87fr;
+  }
+}
 @media (max-width: 1199px) {
   .header-inner {
     gap: 24px;
@@ -18,11 +33,9 @@
   .hero h1 {
     padding-inline: 24px;
     font-size: 32px;
-    margin-bottom: 12px;
   }
   .search-form {
     border-radius: 0;
-    padding: 24px;
   }
   .search-fields {
     grid-template-columns: 1.5fr 1.5fr 1fr;
@@ -30,9 +43,7 @@
   .route-fields {
     grid-column: 1 / -1;
   }
-  .field-control {
-    height: 44px;
-  }
+  .field-control,
   .search-submit {
     height: 44px;
   }
@@ -56,14 +67,25 @@
   .help-content {
     width: calc(100% - 48px);
   }
-  .benefits {
-    padding-inline: 24px;
+}
+/* Phones and tablets. Zoomed widths between 767px and 768px match neither, so
+   this is not the same as max-width: 1199px. */
+@media (max-width: 767px), (min-width: 768px) and (max-width: 1199px) {
+  .trip-type {
+    margin-bottom: 18px;
+  }
+  .search-fields .search-field > span {
+    position: absolute;
+    top: -8px;
+    left: 8px;
+    background: white;
+    padding: 0 5px;
+    z-index: 1;
+    line-height: 16px;
+    margin: 0;
   }
 }
 @media (max-width: 767px) {
-  .site-header {
-    height: 60px;
-  }
   .header-inner {
     padding: 0 16px;
     gap: 12px;
@@ -75,7 +97,6 @@
   }
   .mobile-menu {
     display: flex !important;
-    order: 0;
   }
   .header-widgets {
     order: 2;
@@ -84,9 +105,7 @@
   .account-button {
     font-size: 11px;
   }
-  .language {
-    display: none;
-  }
+  .language,
   .main-nav {
     display: none;
   }
@@ -95,9 +114,7 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    top: 60px;
-    left: 0;
-    right: 0;
+    inset: 60px 0 auto;
     background: var(--brand);
     padding: 12px 16px;
     z-index: 10;
@@ -119,27 +136,18 @@
     line-height: 28px;
     margin-bottom: 10px;
   }
-  .search-form {
-    padding: 20px 16px 24px;
+  .hero .search-form {
+    padding: 20px 12px 24px;
   }
-  .trip-type {
-    margin-bottom: 20px;
-    gap: 24px;
-  }
-  .search-fields {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
-  .route-fields {
+  .search-fields,
+  .route-fields,
+  .results-search .automatic .search-fields {
     grid-template-columns: 1fr;
     gap: 16px;
   }
   .route-fields .search-field .field-control {
     border: 1px solid #8b8b8b;
     border-radius: 5px;
-  }
-  .route-fields .search-field:nth-child(2) > span {
-    padding: 0;
   }
   .swap {
     left: auto;
@@ -156,7 +164,6 @@
   }
   .passenger-field .popover {
     left: 0;
-    right: 0;
   }
   .calendar {
     width: min(310px, calc(100vw - 32px));
@@ -206,10 +213,10 @@
   .results-tools {
     flex-wrap: wrap;
   }
-  .results-sort label {
-    font-size: 12px;
+  .results-sort {
+    margin-bottom: 24px;
   }
-  .results-sort select {
+  .results-sort label {
     font-size: 12px;
   }
   .date-switcher button {
@@ -224,7 +231,6 @@
   }
   .trip-journey {
     flex-basis: 100%;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
     gap: 8px;
   }
   .trip-overview strong {
@@ -234,7 +240,6 @@
   .trip-departure > span,
   .trip-arrival > span {
     font-size: 14px;
-    line-height: 24px;
   }
   .trip-duration {
     font-size: 12px;
@@ -245,14 +250,13 @@
   }
   .trip-price {
     margin-top: 12px;
-    font-size: 22.08px !important;
     text-align: left;
   }
   .trip-price small {
     display: inline;
     margin-left: 8px;
   }
-  .trip-overview sup {
+  .trip-arrival sup {
     font-size: 8px;
     margin-left: 2px;
   }
@@ -270,9 +274,6 @@
   .direct-pill {
     font-size: 12px;
     padding: 4px 8px;
-  }
-  .operator {
-    margin-top: 12px;
   }
   .bookings-content,
   .help-content {
@@ -300,20 +301,16 @@
   .dialog-content {
     padding: 20px;
   }
-  .dialog-content form .form-row {
-    display: grid;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,
   *:before,
   *:after {
-    scroll-behavior: auto !important;
     transition: none !important;
   }
 }
 @media (min-width: 768px) and (max-width: 1199px) {
-  .site-header {
+  .site-header:not(.compact) {
     height: 108px;
   }
   .header-inner {
@@ -334,10 +331,8 @@
   }
   .main-nav {
     position: absolute;
-    top: 60px;
+    inset: 60px 0 auto;
     height: 48px;
-    left: 0;
-    right: 0;
     justify-content: center;
     background: #73c62c;
   }
@@ -346,7 +341,6 @@
   }
   .hero h1 {
     font-size: 38px;
-    line-height: 45.6px;
     padding-left: 15px;
     margin-bottom: 15px;
   }
@@ -356,62 +350,22 @@
   .hero .search-form {
     padding: 24px 12px 40px;
   }
-  .hero .trip-type {
-    margin-bottom: 18px;
-  }
-  .hero .search-fields {
+  .search-fields {
     gap: 18px 6px;
   }
-  .hero .search-field > span {
-    position: absolute;
-    top: -8px;
-    left: 8px;
-    background: #fff;
-    padding: 0 5px;
-    z-index: 1;
-    font-size: 14px;
-    line-height: 16px;
-    margin: 0;
-  }
-  .hero .search-field:nth-child(2) > span {
-    padding: 0 5px;
-  }
-  .hero .swap {
-    margin-bottom: 6px;
-  }
-}
-@media (min-width: 768px) and (max-width: 1199px) {
   .results-search .automatic .search-fields {
     grid-template-columns: 1fr 1fr;
-    gap: 18px 6px;
   }
-  .results-search .search-field > span {
-    position: absolute;
-    top: -8px;
-    left: 8px;
-    background: white;
-    padding: 0 5px;
-    z-index: 1;
-    font-size: 14px;
-    line-height: 16px;
-    margin: 0;
+  .results-search .route-fields > :nth-child(2) > span {
+    padding-left: 1px;
   }
   .results-search .automatic {
     padding: 0 12px;
-  }
-  .results-search .automatic .trip-type {
-    margin-bottom: 18px;
   }
   .results-search {
     padding-bottom: 40px;
   }
 }
-@media (max-width: 767px) {
-  .results-search .automatic .search-fields {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 599px) {
   .hero-image-container {
     display: none;
@@ -428,42 +382,15 @@
     margin-bottom: 24px;
     box-shadow: 0 12px 24px #0000001a;
   }
-}
-@media (max-width: 767px) {
-  .hero .search-form {
-    padding: 20px 12px 24px;
+  .review-content .section-heading {
+    align-items: start;
+    flex-direction: column;
   }
-  .search-field > span {
-    position: absolute;
-    top: -8px;
-    left: 8px;
-    background: white;
-    padding: 0 5px;
-    z-index: 1;
-    font-size: 14px;
-    line-height: 16px;
-    margin: 0;
+  .review-form fieldset,
+  .payment-panel {
+    padding: 16px;
   }
-  .route-fields .search-field:nth-child(2) > span {
-    padding: 0 5px;
-  }
-  .route-fields .search-field:first-child .field-control,
-  .route-fields .search-field:nth-child(2) .field-control {
-    border: 1px solid #8b8b8b;
-    border-radius: 5px;
-  }
-  .trip-type {
-    margin-bottom: 18px;
-  }
-}
-
-@media (max-width: 767px) {
-  .trip-price sup {
-    font-size: 12px;
-    top: -6px;
-    margin: 0;
-  }
-  .results-sort {
-    margin-bottom: 24px;
+  .review-total {
+    align-items: start;
   }
 }

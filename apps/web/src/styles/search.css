@@ -60,7 +60,6 @@
 .search-field {
   min-width: 0;
   position: relative;
-  display: block;
 }
 .search-field > span {
   display: block;
@@ -81,17 +80,16 @@
 .route-fields .field-control {
   padding-left: 12px;
 }
-.route-fields .search-field:first-child .field-control {
+.route-fields > :first-child .field-control {
   border-radius: 5px 0 0 5px;
   border-right: 0;
 }
-.route-fields .search-field:nth-child(2) .field-control {
+.route-fields > :nth-child(2) .field-control {
   border-radius: 0 5px 5px 0;
 }
-.route-fields .search-field:nth-child(2) > span {
+.route-fields > :nth-child(2) > span {
   padding-left: 1px;
 }
-.field-control select,
 .field-control input {
   appearance: none;
   border: 0;
@@ -124,7 +122,6 @@
   background: transparent;
   min-height: 34px;
   padding: 4px 12px;
-  border: 0;
   white-space: nowrap;
 }
 .field-button:hover {
@@ -133,6 +130,7 @@
 .date-field .field-button {
   flex: 1;
   min-width: 0;
+  border: 0;
   padding-right: 0;
 }
 .date-field .icon-button {
@@ -140,24 +138,25 @@
   padding: 4px;
 }
 .passenger-field > .field-control {
-  border: 1px solid #8b8b8b;
   width: 100%;
   justify-content: space-between;
-  border-radius: 5px;
 }
 .search-submit {
   min-height: 36px;
   height: 36px;
   padding: 5px 12px;
 }
-.popover {
+.popover,
+.city-options {
   position: absolute;
   top: calc(100% + 6px);
-  z-index: 5;
-  background: #fff;
-  border-radius: 5px;
-  box-shadow: 0 4px 18px #0003;
+  background: white;
   border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.popover {
+  z-index: 5;
+  box-shadow: 0 4px 18px #0003;
   padding: 16px;
   min-width: 260px;
 }
@@ -165,10 +164,13 @@
   width: 310px;
   left: 0;
 }
-.calendar-heading {
+.calendar-heading,
+.stepper {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+}
+.calendar-heading {
   margin-bottom: 12px;
 }
 .calendar-grid {
@@ -201,11 +203,6 @@
 }
 .passengers > .muted {
   font-size: 13px;
-}
-.stepper {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 .stepper button {
   background: white;
@@ -240,7 +237,6 @@
   font-size: 16px;
   line-height: 24px;
   margin: 0 0 4px;
-  font-weight: 700;
 }
 .benefits p {
   font-size: 14px;
@@ -286,15 +282,10 @@
 }
 
 .city-options {
-  position: absolute;
-  top: calc(100% + 6px);
   left: 0;
   min-width: 220px;
   width: 100%;
   z-index: 6;
-  background: white;
-  border: 1px solid var(--border);
-  border-radius: 5px;
   box-shadow: 0 4px 16px #0002;
   overflow: hidden;
 }
