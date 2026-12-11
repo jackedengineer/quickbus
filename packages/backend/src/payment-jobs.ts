@@ -1,5 +1,6 @@
-import type { Database, Transaction } from '@kwikbus/db';
+import { type Database, firstRow, type Transaction } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
+import { lockTrip } from './commands';
 
 export type JobKind =
   | 'ORDER'
@@ -41,8 +42,9 @@ export async function claimPaymentJob(
   resourceId?: string,
   providerConfigured = true,
 ): Promise<PaymentJob | undefined> {
-  const rows = await db.execute<PaymentJob>(sql`
-    WITH candidate AS (
+  return firstRow<PaymentJob>(
+    db,
+    sql`WITH candidate AS (
       SELECT id FROM payment_jobs WHERE attempts<32 ${providerConfigured ? sql`` : sql`AND kind='TRIP_CANCEL'`} ${resourceId ? sql`AND resource_id=${resourceId}::uuid` : sql``} AND
       ((state='QUEUED' AND available_at<=clock_timestamp()) OR
        (state='RUNNING' AND lease_expires_at<=clock_timestamp()))
@@ -53,8 +55,8 @@ export async function claimPaymentJob(
       updated_at=clock_timestamp()
     FROM candidate c WHERE j.id=c.id
     RETURNING j.id,j.kind,j.resource_id AS "resourceId",
-      j.lease_token AS "leaseToken",j.attempts`);
-  return rows.rows[0];
+      j.lease_token AS "leaseToken",j.attempts`,
+  );
 }
 
 // Call inside the same transaction as the business transition when possible.
@@ -81,6 +83,32 @@ export async function finishPaymentJob(
   return result.rowCount === 1;
 }
 
+// Finish inside the caller's transaction, or throw so its domain writes roll back.
+export async function settlePaymentJob(
+  tx: Transaction,
+  job: PaymentJob,
+  delaySeconds?: number,
+) {
+  if (!(await finishPaymentJob(tx, job, delaySeconds)))
+    throw new StalePaymentLease();
+}
+
+// Workers always lock the trip before checking their lease.
+export const withTripLease = <T>(
+  db: Database,
+  tripId: string,
+  job: PaymentJob,
+  work: (
+    tx: Transaction,
+    trip: Awaited<ReturnType<typeof lockTrip>>,
+  ) => Promise<T>,
+) =>
+  db.transaction(async (tx) => {
+    const trip = await lockTrip(tx, tripId);
+    await requirePaymentLease(tx, job);
+    return work(tx, trip);
+  });
+
 export async function failPaymentJob(
   db: Database,
   job: PaymentJob,
@@ -96,16 +124,12 @@ export async function failPaymentJob(
     AND lease_expires_at>clock_timestamp()`);
 }
 
-export async function paymentJobHealth(db: Database) {
-  const result = await db.execute<{
-    pending: number;
-    failed: number;
-    oldestSeconds: number;
-  }>(sql`
-    SELECT count(*) FILTER(WHERE state IN ('QUEUED','RUNNING'))::int AS pending,
+export const paymentJobHealth = (db: Database) =>
+  firstRow<{ pending: number; failed: number; oldestSeconds: number }>(
+    db,
+    sql`SELECT count(*) FILTER(WHERE state IN ('QUEUED','RUNNING'))::int AS pending,
       count(*) FILTER(WHERE state='FAILED' OR (state='RUNNING' AND attempts>=32))::int AS failed,
       coalesce(extract(epoch FROM clock_timestamp()-min(available_at)
         FILTER(WHERE state IN ('QUEUED','RUNNING'))),0)::int AS "oldestSeconds"
-    FROM payment_jobs`);
-  return result.rows[0];
-}
+    FROM payment_jobs`,
+  );

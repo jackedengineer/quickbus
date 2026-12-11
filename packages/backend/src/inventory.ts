@@ -1,4 +1,4 @@
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { RENEWAL_BATCH, renewalQuery } from '@kwikbus/db/inventory';
 
 // Renewal runs once a day so the database can scale to zero. Each statement adds
@@ -11,15 +11,16 @@ export async function renewInventory(db: Database) {
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
     // One snapshot/statement publishes all seats with their trips. Repeated and
     // overlapping invocations converge on the source-service/departure constraint.
-    const result = await db.execute<{ created: number; invalid: number }>(
+    const renewal = await firstRow<{ created: number; invalid: number }>(
+      db,
       renewalQuery(),
     );
-    if (result.rows[0].invalid)
+    if (renewal.invalid)
       throw new Error(
         'An active inventory service has an incomplete seat layout.',
       );
-    created += result.rows[0].created;
-    if (result.rows[0].created < RENEWAL_BATCH) break;
+    created += renewal.created;
+    if (renewal.created < RENEWAL_BATCH) break;
   }
   return created;
 }

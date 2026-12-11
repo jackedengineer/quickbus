@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
-import { failure, idempotent, lockTrip, validStops } from './commands';
-import { isoInstant } from './presentation';
+import {
+  endBooking,
+  failure,
+  idempotent,
+  lockOwnedTrip,
+  lockTrip,
+  recordEvent,
+  validStops,
+} from './commands';
+import { withIsoInstants } from './presentation';
 
 export type HoldInput = {
   tripId: string;
@@ -73,12 +81,12 @@ export async function holdSeats(
           'ACTIVE_HOLD_EXISTS',
           'You already have a reservation for this trip. Open My bookings.',
         );
-      const load = (
-        await tx.execute<{ live: number; recent: number }>(sql`
-        SELECT count(*) FILTER (WHERE status IN ('HELD','PAYMENT_PENDING') AND expires_at>clock_timestamp())::int AS live,
+      const load = await firstRow<{ live: number; recent: number }>(
+        tx,
+        sql`SELECT count(*) FILTER (WHERE status IN ('HELD','PAYMENT_PENDING') AND expires_at>clock_timestamp())::int AS live,
           count(*) FILTER (WHERE created_at>clock_timestamp()-interval '10 minutes')::int AS recent
-        FROM bookings WHERE user_id=${userId}`)
-      ).rows[0];
+        FROM bookings WHERE user_id=${userId}`,
+      );
       if (load.live >= MAX_LIVE_HOLDS)
         return failure(
           'HOLD_LIMIT_REACHED',
@@ -145,9 +153,7 @@ export async function holdSeats(
         seats.map((s) => sql`(${input.tripId},${s},${id})`),
         sql`,`,
       )}`);
-      await tx.execute(
-        sql`INSERT INTO booking_events(id,booking_id,type) VALUES(${randomUUID()},${id},'HELD')`,
-      );
+      await recordEvent(tx, id, 'HELD');
       return {
         status: 201,
         body: {
@@ -179,31 +185,19 @@ export async function releaseHold(
     key,
     {},
     async (tx) => {
-      const booking = await tx.execute<{ trip_id: string }>(
-        sql`SELECT trip_id FROM bookings WHERE id=${id} AND user_id=${userId}`,
-      );
-      if (!booking.rows[0])
+      if (!(await lockOwnedTrip(tx, userId, id)))
         return failure('BOOKING_NOT_FOUND', 'Reservation not found.', 404);
-      await lockTrip(tx, booking.rows[0].trip_id);
-      const current = await tx.execute<{ status: string }>(
+      const { status } = await firstRow<{ status: string }>(
+        tx,
         sql`SELECT status FROM bookings WHERE id=${id}`,
       );
-      if (current.rows[0].status === 'CONFIRMED')
+      if (status === 'CONFIRMED')
         return failure(
           'PAID_CANCELLATION_REQUIRED',
           'A confirmed booking requires the cancellation and refund flow.',
         );
-      const changed = await tx.execute(
-        sql`UPDATE bookings SET status='CANCELLED' WHERE id=${id} AND status IN ('HELD','PAYMENT_PENDING') RETURNING id`,
-      );
-      if (changed.rowCount) {
-        await tx.execute(
-          sql`DELETE FROM seat_allocations WHERE booking_id=${id}`,
-        );
-        await tx.execute(
-          sql`INSERT INTO booking_events(id,booking_id,type) VALUES(${randomUUID()},${id},'CANCELLED')`,
-        );
-      }
+      if (['HELD', 'PAYMENT_PENDING'].includes(status))
+        await endBooking(tx, id);
       return { status: 200, body: { id, released: true } };
     },
   );
@@ -215,11 +209,7 @@ export async function listTrips(db: Database) {
     t.departure_at AS "departureAt",t.arrival_at AS "arrivalAt",min(s.fare_minor)::int AS "fareMinor",count(s.seat_label)::int AS "seatCount"
     FROM trips t JOIN trip_seats s ON s.trip_id=t.id WHERE t.sales_state='OPEN' AND t.sales_close_at>clock_timestamp()+interval '2 minutes'
     GROUP BY t.id ORDER BY t.departure_at LIMIT 100`);
-  return result.rows.map((t) => ({
-    ...t,
-    departureAt: isoInstant(t.departureAt),
-    arrivalAt: isoInstant(t.arrivalAt),
-  }));
+  return result.rows.map((t) => withIsoInstants(t, 'departureAt', 'arrivalAt'));
 }
 
 export async function listSeats(db: Database, tripId: string) {
@@ -231,18 +221,15 @@ export async function listSeats(db: Database, tripId: string) {
   return result.rows;
 }
 
-export async function getBookings(db: Database, userId: string, id?: string) {
+export async function getBookings(db: Database, userId: string) {
   const result =
     await db.execute(sql`SELECT b.id,b.trip_id AS "tripId",b.reference,t.sales_state='CANCELLED' AS "tripCancelled",
     CASE WHEN b.status IN ('HELD','PAYMENT_PENDING') AND b.expires_at<=clock_timestamp() THEN 'EXPIRED' ELSE b.status END AS status,
     b.expires_at AS "expiresAt",b.total_minor AS "totalMinor",b.currency,t.origin,t.destination,t.departure_at AS "departureAt",
     ARRAY(SELECT seat_label FROM booking_items WHERE booking_id=b.id ORDER BY seat_label) AS "seatLabels",clock_timestamp() AS "serverTime"
-    FROM bookings b JOIN trips t ON t.id=b.trip_id WHERE b.user_id=${userId} ${id ? sql`AND b.id=${id}` : sql``}
+    FROM bookings b JOIN trips t ON t.id=b.trip_id WHERE b.user_id=${userId}
     ORDER BY b.created_at DESC LIMIT 25`);
-  return result.rows.map((b) => ({
-    ...b,
-    departureAt: isoInstant(b.departureAt),
-    expiresAt: isoInstant(b.expiresAt),
-    serverTime: isoInstant(b.serverTime),
-  }));
+  return result.rows.map((b) =>
+    withIsoInstants(b, 'departureAt', 'expiresAt', 'serverTime'),
+  );
 }

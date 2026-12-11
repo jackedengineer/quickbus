@@ -3,10 +3,10 @@ import type {
   ReservationDetailsInput,
   ReservationReview,
 } from '@kwikbus/contracts';
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
-import { failure, idempotent, lockTrip, validStops } from './commands';
-import { isoInstant } from './presentation';
+import { failure, idempotent, lockOwnedTrip, validStops } from './commands';
+import { withIsoInstants } from './presentation';
 
 export async function saveReservationDetails(
   db: Database,
@@ -26,23 +26,19 @@ export async function saveReservationDetails(
     key,
     { version, ...input, passengers },
     async (tx) => {
-      const found = await tx.execute<{ trip_id: string }>(
-        sql`SELECT trip_id FROM bookings WHERE id=${id} AND user_id=${userId}`,
-      );
-      if (!found.rows[0])
-        return failure('BOOKING_NOT_FOUND', 'Reservation not found.', 404);
-      const trip = await lockTrip(tx, found.rows[0].trip_id);
+      const trip = await lockOwnedTrip(tx, userId, id);
       if (!trip)
         return failure('BOOKING_NOT_FOUND', 'Reservation not found.', 404);
-      const current = await tx.execute<{ status: string; version: number }>(
+      const current = await firstRow<{ status: string; version: number }>(
+        tx,
         sql`SELECT status,version FROM bookings WHERE id=${id} AND user_id=${userId}`,
       );
-      if (trip.sales_state === 'CANCELLED' || current.rows[0].status !== 'HELD')
+      if (trip.sales_state === 'CANCELLED' || current.status !== 'HELD')
         return failure(
           'RESERVATION_ENDED',
           'This reservation has ended. Start a new search.',
         );
-      if (current.rows[0].version !== version)
+      if (current.version !== version)
         return failure(
           'VERSION_CONFLICT',
           'Details changed in another tab. Reload the saved version before editing.',
@@ -51,7 +47,7 @@ export async function saveReservationDetails(
       if (
         !(await validStops(
           tx,
-          found.rows[0].trip_id,
+          trip.tripId,
           input.pickupStopId,
           input.dropStopId,
         ))
@@ -75,17 +71,18 @@ export async function saveReservationDetails(
           'Enter one passenger for every reserved seat.',
           422,
         );
-      const account = await tx.execute<{ email: string }>(
+      const account = await firstRow<{ email: string }>(
+        tx,
         sql`SELECT email FROM "user" WHERE id=${userId} AND email_verified`,
       );
-      if (!account.rows[0])
+      if (!account)
         return failure(
           'SIGN_IN_REQUIRED',
           'Sign in with a verified account.',
           401,
         );
       await tx.execute(sql`UPDATE bookings SET pickup_stop_id=${input.pickupStopId},drop_stop_id=${input.dropStopId},
-      contact_email=${account.rows[0].email},contact_phone=${input.contactPhone},version=version+1 WHERE id=${id}`);
+      contact_email=${account.email},contact_phone=${input.contactPhone},version=version+1 WHERE id=${id}`);
       for (const passenger of passengers)
         await tx.execute(sql`UPDATE booking_items SET passenger_name=${passenger.name}
       WHERE booking_id=${id} AND seat_label=${passenger.seatLabel}`);
@@ -105,8 +102,9 @@ export async function reservationReview(
   id: string,
 ) {
   // One statement snapshot keeps version, names and lifecycle status consistent.
-  const result =
-    await db.execute<ReservationReview>(sql`SELECT b.id,b.trip_id AS "tripId",b.reference,b.version,
+  const row = await firstRow<ReservationReview>(
+    db,
+    sql`SELECT b.id,b.trip_id AS "tripId",b.reference,b.version,
     t.sales_state='CANCELLED' AS "tripCancelled",
     EXISTS(SELECT 1 FROM booking_events WHERE booking_id=b.id AND type='CONFIRMED') AS "wasConfirmed",
     (SELECT state FROM booking_notifications WHERE booking_id=b.id AND kind='CONFIRMED') AS "confirmationEmail",
@@ -122,19 +120,17 @@ export async function reservationReview(
       FROM trip_stops WHERE trip_id=b.trip_id),'[]'::jsonb) stops,
     b.pickup_stop_id IS NOT NULL AND b.drop_stop_id IS NOT NULL AND b.contact_email IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM booking_items WHERE booking_id=b.id AND passenger_name IS NULL) complete
-    FROM bookings b JOIN trips t ON t.id=b.trip_id JOIN "user" u ON u.id=b.user_id WHERE b.id=${id} AND b.user_id=${userId}`);
-  const row = result.rows[0];
-  return row
-    ? {
-        ...row,
-        departureAt: isoInstant(row.departureAt),
-        arrivalAt: isoInstant(row.arrivalAt),
-        expiresAt: isoInstant(row.expiresAt),
-        serverTime: isoInstant(row.serverTime),
-        stops: row.stops.map((s) => ({
-          ...s,
-          scheduledAt: isoInstant(s.scheduledAt),
-        })),
-      }
-    : null;
+    FROM bookings b JOIN trips t ON t.id=b.trip_id JOIN "user" u ON u.id=b.user_id WHERE b.id=${id} AND b.user_id=${userId}`,
+  );
+  if (!row) return null;
+  return {
+    ...withIsoInstants(
+      row,
+      'departureAt',
+      'arrivalAt',
+      'expiresAt',
+      'serverTime',
+    ),
+    stops: row.stops.map((s) => withIsoInstants(s, 'scheduledAt')),
+  };
 }

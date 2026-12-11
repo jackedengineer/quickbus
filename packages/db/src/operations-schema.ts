@@ -1,14 +1,15 @@
 import { sql } from 'drizzle-orm';
-import { check, integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { check, integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { instant } from './columns';
 
 // Only bounded job names, aggregate counts and timestamps; never payloads or credentials.
 export const maintenanceJobs = pgTable(
   'maintenance_jobs',
   {
     name: text('name').primaryKey(),
-    lastStartedAt: timestamp('last_started_at', { withTimezone: true }),
-    lastSucceededAt: timestamp('last_succeeded_at', { withTimezone: true }),
-    lastFailedAt: timestamp('last_failed_at', { withTimezone: true }),
+    lastStartedAt: instant('last_started_at'),
+    lastSucceededAt: instant('last_succeeded_at'),
+    lastFailedAt: instant('last_failed_at'),
     lastProcessed: integer('last_processed').notNull().default(0),
   },
   (t) => [

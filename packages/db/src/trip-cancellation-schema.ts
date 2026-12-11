@@ -1,13 +1,7 @@
 import { sql } from 'drizzle-orm';
-import {
-  check,
-  integer,
-  pgTable,
-  text,
-  timestamp,
-  uuid,
-} from 'drizzle-orm/pg-core';
+import { check, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { trips } from './booking-schema';
+import { instant } from './columns';
 export const tripCancellations = pgTable(
   'trip_cancellations',
   {
@@ -16,10 +10,8 @@ export const tripCancellations = pgTable(
       .references(() => trips.id),
     actor: text('actor').notNull(),
     reason: text('reason').notNull(),
-    requestedAt: timestamp('requested_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    completedAt: timestamp('completed_at', { withTimezone: true }),
+    requestedAt: instant('requested_at').notNull().defaultNow(),
+    completedAt: instant('completed_at'),
     processedBookings: integer('processed_bookings').notNull().default(0),
   },
   (t) => [

@@ -5,7 +5,7 @@ import * as authSchema from '@kwikbus/db/auth-schema';
 import { betterAuth } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
-import { sendSignInCode } from './email';
+import { sendSignInCode, usesLocalInbox } from './email';
 import { consumeOtpSend } from './otp-budget';
 
 export type AuthEnvironment = {
@@ -19,12 +19,9 @@ export type AuthEnvironment = {
   EMAIL_FROM?: string;
 };
 
-export function emailSignInEnabled(environment: AuthEnvironment) {
-  return Boolean(
-    (environment.DEPLOYMENT_ENV === 'local' && environment.MAILPIT_URL) ||
-      (environment.RESEND_API_KEY && environment.EMAIL_FROM),
-  );
-}
+export const emailSignInEnabled = (environment: AuthEnvironment) =>
+  usesLocalInbox(environment) ||
+  Boolean(environment.RESEND_API_KEY && environment.EMAIL_FROM);
 
 export function createAuth(db: Database, environment: AuthEnvironment) {
   return betterAuth({

@@ -8,17 +8,14 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
   unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { user } from './auth-schema';
 import { cities, operators, routes, stops } from './catalog-schema';
+import { instant } from './columns';
 import { inventoryServices } from './service-schema';
-
-const instant = (name: string) =>
-  timestamp(name, { withTimezone: true, mode: 'date' });
 
 // Published snapshots retain their labels when catalog definitions change.
 export const trips = pgTable(

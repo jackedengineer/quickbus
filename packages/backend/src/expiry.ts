@@ -1,4 +1,4 @@
-import type { Database, Transaction } from '@kwikbus/db';
+import { type Database, firstRow, type Transaction } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 
 // Caller must hold the trip row lock. Events, ownership removal and state change
@@ -8,8 +8,9 @@ export async function expireTripHolds(
   tripId: string,
   timestamp: string,
 ) {
-  const result = await tx.execute<{ expired: number }>(sql`
-    WITH expired AS (
+  const { expired } = await firstRow<{ expired: number }>(
+    tx,
+    sql`WITH expired AS (
       UPDATE bookings SET status='EXPIRED'
       WHERE trip_id=${tripId} AND status IN ('HELD','PAYMENT_PENDING') AND expires_at<=${timestamp}::timestamptz RETURNING id
     ), released AS (
@@ -17,8 +18,9 @@ export async function expireTripHolds(
     ), events AS (
       INSERT INTO booking_events(id,booking_id,type)
       SELECT gen_random_uuid(),id,'EXPIRED' FROM expired RETURNING id
-    ) SELECT count(*)::int AS expired FROM events`);
-  return result.rows[0].expired;
+    ) SELECT count(*)::int AS expired FROM events`,
+  );
+  return expired;
 }
 
 export async function sweepExpiredHolds(db: Database) {
@@ -36,10 +38,11 @@ export async function sweepExpiredHolds(db: Database) {
         sql`SELECT id FROM trips WHERE id=${trip.id} FOR UPDATE SKIP LOCKED`,
       );
       if (!locked.rowCount) return 0;
-      const clock = await tx.execute<{ timestamp: string }>(
+      const { timestamp } = await firstRow<{ timestamp: string }>(
+        tx,
         sql`SELECT clock_timestamp()::text AS timestamp`,
       );
-      return expireTripHolds(tx, trip.id, clock.rows[0].timestamp);
+      return expireTripHolds(tx, trip.id, timestamp);
     });
   return expired;
 }

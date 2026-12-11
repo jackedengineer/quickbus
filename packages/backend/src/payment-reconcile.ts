@@ -1,11 +1,9 @@
-import type { Database, Transaction } from '@kwikbus/db';
+import { type Database, firstRow, type Transaction } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
-import { lockTrip } from './commands';
 import {
-  finishPaymentJob,
   type PaymentJob,
-  requirePaymentLease,
-  StalePaymentLease,
+  settlePaymentJob,
+  withTripLease,
 } from './payment-jobs';
 import {
   applyPaymentObservation,
@@ -18,15 +16,12 @@ import { type RazorpayEnvironment, razorpay } from './razorpay';
 // stays unresolved (an order whose creation response was lost, a payment left
 // authorized) must not keep a scale-to-zero database awake for days; its open
 // case is what asks for attention, not the polling rate.
-async function followUpSeconds(
-  db: Database | Transaction,
-  checkoutId: string,
-  fast: number,
-) {
-  const result = await db.execute<{ stale: boolean }>(
-    sql`SELECT created_at<clock_timestamp()-interval '1 hour' AS stale FROM checkout_attempts WHERE id=${checkoutId}`,
+async function followUpSeconds(tx: Transaction, id: string, fast: number) {
+  const checkout = await firstRow<{ stale: boolean }>(
+    tx,
+    sql`SELECT created_at<clock_timestamp()-interval '1 hour' AS stale FROM checkout_attempts WHERE id=${id}`,
   );
-  return result.rows[0]?.stale ? 3600 : fast;
+  return checkout?.stale ? 3600 : fast;
 }
 
 export async function reconcileCheckout(
@@ -41,9 +36,7 @@ export async function reconcileCheckout(
   let orderId = checkout.orderId;
   if (!orderId && ['CREATING', 'UNKNOWN'].includes(checkout.state)) {
     const matches = await api.findOrders(checkout.id);
-    await db.transaction(async (tx) => {
-      await lockTrip(tx, checkout.tripId);
-      await requirePaymentLease(tx, job);
+    await withTripLease(db, checkout.tripId, job, async (tx) => {
       const current = await checkoutRecord(tx, checkout.id);
       if (
         matches.length === 1 &&
@@ -70,42 +63,30 @@ export async function reconcileCheckout(
             'ORDER_AMBIGUOUS',
             checkout.id,
           );
-        if (
-          !(await finishPaymentJob(
-            tx,
-            job,
-            await followUpSeconds(tx, checkout.id, 30),
-          ))
-        )
-          throw new StalePaymentLease();
+        await settlePaymentJob(
+          tx,
+          job,
+          await followUpSeconds(tx, checkout.id, 30),
+        );
       }
     });
     if (!orderId) return;
   }
-  if (!orderId) {
-    await db.transaction(async (tx) => {
-      await lockTrip(tx, checkout.tripId);
-      await requirePaymentLease(tx, job);
-      if (
-        !(await finishPaymentJob(
-          tx,
-          job,
-          checkout.state === 'PENDING'
-            ? await followUpSeconds(tx, checkout.id, 5)
-            : undefined,
-        ))
-      )
-        throw new StalePaymentLease();
-    });
-    return;
-  }
+  if (!orderId)
+    return withTripLease(db, checkout.tripId, job, async (tx) =>
+      settlePaymentJob(
+        tx,
+        job,
+        checkout.state === 'PENDING'
+          ? await followUpSeconds(tx, checkout.id, 5)
+          : undefined,
+      ),
+    );
   const [order, payments] = await Promise.all([
     api.order(orderId),
     api.payments(orderId),
   ]);
-  await db.transaction(async (tx) => {
-    await lockTrip(tx, checkout.tripId);
-    await requirePaymentLease(tx, job);
+  await withTripLease(db, checkout.tripId, job, async (tx) => {
     checkout = await checkoutRecord(tx, checkout.id);
     if (
       order.id !== checkout.orderId ||
@@ -147,7 +128,8 @@ export async function reconcileCheckout(
     );
     const nothingOwed = settled || (order.status !== 'paid' && !inProgress);
     // lockTrip has already expired due holds, so this status is current.
-    const booking = await tx.execute<{ live: boolean }>(
+    const booking = await firstRow<{ live: boolean }>(
+      tx,
       sql`SELECT status IN ('HELD','PAYMENT_PENDING') AS live FROM bookings WHERE id=${checkout.bookingId}`,
     );
     // Poll quickly only while something can still happen. Otherwise keep a safety
@@ -155,7 +137,7 @@ export async function reconcileCheckout(
     // wake their own durable inbox immediately. A permanent 30-second poll for every
     // abandoned checkout would saturate the bounded queue for 30 days, and anything
     // more frequent keeps waking a database that should scale to zero.
-    const quiet = settled || (nothingOwed && !booking.rows[0]?.live);
+    const quiet = settled || (nothingOwed && !booking?.live);
     // At the automatic window boundary retain an actionable case for real exposure,
     // never erase it. An abandoned checkout has nothing for anyone to act on.
     const age = await tx.execute(
@@ -169,14 +151,12 @@ export async function reconcileCheckout(
           'RETRY_EXHAUSTED',
           checkout.id,
         );
-      if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
-    } else if (
-      !(await finishPaymentJob(
+      await settlePaymentJob(tx, job);
+    } else
+      await settlePaymentJob(
         tx,
         job,
         quiet ? 10800 : await followUpSeconds(tx, checkout.id, 30),
-      ))
-    )
-      throw new StalePaymentLease();
+      );
   });
 }

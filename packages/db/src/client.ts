@@ -1,4 +1,5 @@
 import { Client, Pool } from '@neondatabase/serverless';
+import type { SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/neon-serverless';
 import * as schema from './schema';
 
@@ -62,3 +63,9 @@ export function createDatabase(
 
 export type Database = ReturnType<typeof createDatabase>['db'];
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+// The first row of a raw query; undefined at runtime when nothing matched.
+export const firstRow = async <T extends Record<string, unknown>>(
+  db: Database | Transaction,
+  query: SQL,
+): Promise<T> => (await db.execute<T>(query)).rows[0] as T;

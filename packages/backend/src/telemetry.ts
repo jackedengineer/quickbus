@@ -17,8 +17,17 @@ const routes = new Set([
   '/api/v1/trips',
   '/api/v1/catalog',
   '/api/v1/cities',
+  '/api/v1/trips/:id',
+  '/api/v1/trips/:id/seats',
   '/api/v1/holds',
   '/api/v1/bookings',
+  '/api/v1/bookings/:id',
+  '/api/v1/bookings/:id/details',
+  '/api/v1/bookings/:id/release',
+  '/api/v1/bookings/:id/checkout',
+  '/api/v1/bookings/:id/payment',
+  '/api/v1/bookings/:id/payment/verify',
+  '/api/v1/bookings/:id/payment/refresh',
   '/api/webhooks/razorpay',
   '/api/auth/email-otp/send-verification-otp',
   '/api/auth/sign-in/email-otp',
@@ -28,23 +37,11 @@ const routes = new Set([
   '/api/auth/error',
 ]);
 export function routeLabel(path: string) {
-  if (routes.has(path)) return path;
-  if (/^\/api\/v1\/trips\/[^/]+\/seats$/.test(path))
-    return '/api/v1/trips/:id/seats';
-  if (/^\/api\/v1\/trips\/[^/]+$/.test(path)) return '/api/v1/trips/:id';
-  if (/^\/api\/v1\/bookings\/[^/]+\/details$/.test(path))
-    return '/api/v1/bookings/:id/details';
-  if (/^\/api\/v1\/bookings\/[^/]+\/release$/.test(path))
-    return '/api/v1/bookings/:id/release';
-  for (const action of [
-    'checkout',
-    'payment',
-    'payment/verify',
-    'payment/refresh',
-  ])
-    if (new RegExp(`^/api/v1/bookings/[^/]+/${action}$`).test(path))
-      return `/api/v1/bookings/:id/${action}`;
-  if (/^\/api\/v1\/bookings\/[^/]+$/.test(path)) return '/api/v1/bookings/:id';
+  const route = path.replace(
+    /^(\/api\/v1\/(?:trips|bookings)\/)[^/]+/,
+    '$1:id',
+  );
+  if (routes.has(route)) return route;
   if (path.startsWith('/_server/') || path.startsWith('/_serverFn/'))
     return '/_server/:function';
   return path === '/' ? '/' : 'other';

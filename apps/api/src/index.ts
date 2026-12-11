@@ -15,7 +15,7 @@ import {
   reportFailure,
   requestId,
 } from '@kwikbus/backend/telemetry';
-import { createDatabase } from '@kwikbus/db';
+import { createDatabase, type Database } from '@kwikbus/db';
 import { validateEnvironment } from './environment';
 
 type ApiEnvironment = AppEnvironment & { MAINTENANCE_GATE?: KVNamespace };
@@ -33,14 +33,32 @@ function gateStore(environment: ApiEnvironment): GateStore | null {
     : null;
 }
 
+// Each invocation owns one short-lived connection and always closes it.
+async function withDatabase<T>(
+  environment: ApiEnvironment,
+  correlationId: string | undefined,
+  work: (db: Database) => Promise<T>,
+) {
+  const database = createDatabase(
+    environment.DATABASE_URL,
+    environment.CI_DATABASE_PROXY,
+    correlationId,
+  );
+  try {
+    return await work(database.db);
+  } finally {
+    await database.close();
+  }
+}
+
 // Requests that can create background work: holds and their expiry, checkout and
 // payment jobs, webhook intake, cancellations and their refunds and emails.
-const producesWork = (request: Request, response: Response) =>
-  response.ok &&
-  request.method !== 'GET' &&
-  /^\/api\/(v1\/(holds|bookings)|webhooks)(\/|$)/.test(
-    new URL(request.url).pathname,
-  );
+const workPath = /^\/api\/(v1\/(holds|bookings)|webhooks)(\/|$)/;
+// Requests that should also advance their own payment jobs right away.
+const paymentPaths: Record<string, RegExp> = {
+  GET: /\/bookings\/[^/]+\/payment$/,
+  POST: /^\/api\/webhooks\/razorpay$|\/bookings\/[^/]+\/(checkout|payment\/(verify|refresh))$/,
+};
 
 const app = createApp();
 app.listen(3001);
@@ -55,39 +73,26 @@ const api = {
     environment: ApiEnvironment,
     executionContext: ExecutionContext,
   ) {
-    if (new URL(request.url).pathname === '/api/health/live') {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/health/live')
       return handleHttp(request, environment, executionContext);
-    }
-    let database: ReturnType<typeof createDatabase> | undefined;
     try {
       validateEnvironment(environment);
-      database = createDatabase(
-        environment.DATABASE_URL,
-        environment.CI_DATABASE_PROXY,
-        requestId(),
+      const response = await withDatabase(environment, requestId(), (db) =>
+        requestContext.run({ db, environment }, async () =>
+          handleHttp(request, environment, executionContext),
+        ),
       );
-      const response = await requestContext.run(
-        { db: database.db, environment },
-        () => handleHttp(request, environment, executionContext),
-      );
+      if (!response.ok) return response;
       const gate = gateStore(environment);
-      if (gate && producesWork(request, response))
+      if (gate && request.method !== 'GET' && workPath.test(path))
         executionContext.waitUntil(
           // The database commit happened inside the request, before this write.
           markWorkPending(gate).catch(() =>
             reportFailure('maintenance_gate_unavailable'),
           ),
         );
-      if (
-        response.ok &&
-        ((request.method === 'GET' &&
-          /\/bookings\/[^/]+\/payment$/.test(new URL(request.url).pathname)) ||
-          (request.method === 'POST' &&
-            (new URL(request.url).pathname === '/api/webhooks/razorpay' ||
-              /\/bookings\/[^/]+\/(checkout|payment\/(verify|refresh))$/.test(
-                new URL(request.url).pathname,
-              ))))
-      ) {
+      if (paymentPaths[request.method]?.test(path)) {
         const body = (await response
           .clone()
           .json()
@@ -105,17 +110,9 @@ const api = {
           /^[0-9a-f-]{36}$/i.test(resourceId)
         )
           executionContext.waitUntil(
-            (async () => {
-              const workerDb = createDatabase(
-                environment.DATABASE_URL,
-                environment.CI_DATABASE_PROXY,
-              );
-              try {
-                await runPaymentJobs(workerDb.db, environment, 3, resourceId);
-              } finally {
-                await workerDb.close();
-              }
-            })(),
+            withDatabase(environment, undefined, (db) =>
+              runPaymentJobs(db, environment, 3, resourceId),
+            ),
           );
       }
       return response;
@@ -125,8 +122,6 @@ const api = {
         { code: 'DEPENDENCY_UNAVAILABLE' },
         { status: 503, headers: { 'Cache-Control': 'no-store' } },
       );
-    } finally {
-      await database?.close();
     }
   },
 };
@@ -149,25 +144,21 @@ export default {
     // database. If the gate itself is unavailable, run: correctness over cost.
     if (gate && !(await maintenanceDue(gate).catch(() => true))) return;
     const runId = crypto.randomUUID();
-    const database = createDatabase(
-      environment.DATABASE_URL,
-      environment.CI_DATABASE_PROXY,
-      runId,
-    );
-    try {
-      await runMaintenanceJobs(
-        database.db,
-        job === 'expiry' ? ['expiry', 'payments', 'notifications'] : [job],
-        runId,
-        environment,
-      );
-    } finally {
-      if (gate)
-        await scheduleNextRun(gate, database.db).catch(() =>
-          reportFailure('maintenance_gate_unavailable'),
+    await withDatabase(environment, runId, async (db) => {
+      try {
+        await runMaintenanceJobs(
+          db,
+          job === 'expiry' ? ['expiry', 'payments', 'notifications'] : [job],
+          runId,
+          environment,
         );
-      await database.close();
-    }
+      } finally {
+        if (gate)
+          await scheduleNextRun(gate, db).catch(() =>
+            reportFailure('maintenance_gate_unavailable'),
+          );
+      }
+    });
   },
   fetch: (...args: Parameters<typeof api.fetch>) =>
     observeRequest(args[0], 'api', () => api.fetch(...args)),

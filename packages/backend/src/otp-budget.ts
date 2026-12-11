@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 
 export const OTP_SENDS_PER_ADDRESS = 5;
@@ -19,14 +19,16 @@ export async function consumeOtpSend(
   const key = `otp-address:${createHmac('sha256', secret)
     .update(email.trim().toLowerCase())
     .digest('hex')}`;
-  const result = await db.execute<{ count: number }>(sql`
-    INSERT INTO rate_limit(id,key,count,last_request)
+  const { count } = await firstRow<{ count: number }>(
+    db,
+    sql`INSERT INTO rate_limit(id,key,count,last_request)
     VALUES (${crypto.randomUUID()},${key},1,(extract(epoch FROM clock_timestamp())*1000)::bigint)
     ON CONFLICT(key) DO UPDATE SET
       count=CASE WHEN rate_limit.last_request<=EXCLUDED.last_request-${OTP_WINDOW_MS}::bigint
         THEN 1 ELSE rate_limit.count+1 END,
       last_request=CASE WHEN rate_limit.last_request<=EXCLUDED.last_request-${OTP_WINDOW_MS}::bigint
         THEN EXCLUDED.last_request ELSE rate_limit.last_request END
-    RETURNING count`);
-  return result.rows[0].count <= OTP_SENDS_PER_ADDRESS;
+    RETURNING count`,
+  );
+  return count <= OTP_SENDS_PER_ADDRESS;
 }

@@ -1,13 +1,7 @@
 import { sql } from 'drizzle-orm';
-import {
-  check,
-  integer,
-  pgTable,
-  text,
-  timestamp,
-  uuid,
-} from 'drizzle-orm/pg-core';
+import { check, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { bookings } from './booking-schema';
+import { instant } from './columns';
 
 // Append-only accepted cancellation. Refund execution keeps its existing identity.
 export const bookingCancellations = pgTable(
@@ -20,9 +14,7 @@ export const bookingCancellations = pgTable(
     actor: text('actor').notNull(),
     policyVersion: integer('policy_version').notNull().default(1),
     refundMinor: integer('refund_minor').notNull(),
-    acceptedAt: timestamp('accepted_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    acceptedAt: instant('accepted_at').notNull().defaultNow(),
   },
   (t) => [
     check('cancellation_source', sql`${t.source} IN ('CUSTOMER','TRIP')`),

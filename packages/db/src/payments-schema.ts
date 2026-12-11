@@ -6,14 +6,13 @@ import {
   integer,
   pgTable,
   text,
-  timestamp,
   unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { bookings } from './booking-schema';
+import { instant } from './columns';
 
-const instant = (name: string) => timestamp(name, { withTimezone: true });
 export const paymentIntents = pgTable(
   'payment_intents',
   {

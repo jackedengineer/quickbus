@@ -1,12 +1,11 @@
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 import { z } from 'zod';
 import { lockTrip } from './commands';
 import {
-  finishPaymentJob,
   type PaymentJob,
   requirePaymentLease,
-  StalePaymentLease,
+  settlePaymentJob,
 } from './payment-jobs';
 import {
   applyPaymentObservation,
@@ -26,9 +25,7 @@ import {
 function unusableRecord(error: unknown) {
   return (
     error instanceof ProviderUnavailable &&
-    (error.phase === 'shape' ||
-      (error.phase === 'http' &&
-        (error.httpStatus === 400 || error.httpStatus === 404)))
+    (error.phase === 'shape' || [400, 404].includes(error.httpStatus ?? 0))
   );
 }
 
@@ -36,10 +33,12 @@ async function referencedLocally(
   db: Database,
   inbox: { orderId: string | null; paymentId: string | null },
 ) {
-  const result = await db.execute<{ known: boolean }>(sql`SELECT
-    EXISTS(SELECT 1 FROM checkout_attempts WHERE order_id=${inbox.orderId})
-    OR EXISTS(SELECT 1 FROM provider_payments WHERE id=${inbox.paymentId}) AS known`);
-  return result.rows[0].known;
+  const reference = await firstRow<{ known: boolean }>(
+    db,
+    sql`SELECT EXISTS(SELECT 1 FROM checkout_attempts WHERE order_id=${inbox.orderId})
+    OR EXISTS(SELECT 1 FROM provider_payments WHERE id=${inbox.paymentId}) AS known`,
+  );
+  return reference.known;
 }
 
 export async function processPaymentInbox(
@@ -47,16 +46,14 @@ export async function processPaymentInbox(
   env: RazorpayEnvironment,
   job: PaymentJob,
 ) {
-  const inbox = (
-    await db.execute<{
-      id: string;
-      orderId: string | null;
-      paymentId: string | null;
-      processedAt: string | null;
-    }>(
-      sql`SELECT id,order_id AS "orderId",payment_id AS "paymentId",processed_at AS "processedAt" FROM payment_inbox WHERE id=${job.resourceId}`,
-    )
-  ).rows[0];
+  const inbox = await firstRow<{
+    id: string;
+    orderId: string | null;
+    paymentId: string | null;
+  }>(
+    db,
+    sql`SELECT id,order_id AS "orderId",payment_id AS "paymentId" FROM payment_inbox WHERE id=${job.resourceId}`,
+  );
   if (!inbox) throw new Error('Webhook resource missing');
   const api = razorpay(env);
   let payment: ProviderPayment | null = null;
@@ -95,12 +92,9 @@ export async function processPaymentInbox(
       order.amount === checkout.amount &&
       order.currency === checkout.currency
     ) {
-      const current = await checkoutRecord(tx, checkout.id);
-      if (!current.orderId) {
-        await tx.execute(
-          sql`UPDATE checkout_attempts SET order_id=${order.id},state='READY' WHERE id=${checkout.id} AND state IN ('CREATING','UNKNOWN')`,
-        );
-      }
+      await tx.execute(
+        sql`UPDATE checkout_attempts SET order_id=${order.id},state='READY' WHERE id=${checkout.id} AND order_id IS NULL AND state IN ('CREATING','UNKNOWN')`,
+      );
       await applyPaymentObservation(tx, checkout.id, payment, api.keyId);
       await tx.execute(
         sql`UPDATE payment_jobs SET available_at=clock_timestamp() WHERE kind='REFUND' AND state='QUEUED' AND resource_id IN(SELECT id FROM payment_refunds WHERE payment_id=${payment.id})`,
@@ -120,6 +114,6 @@ export async function processPaymentInbox(
     await tx.execute(
       sql`UPDATE payment_inbox SET processed_at=clock_timestamp() WHERE id=${inbox.id}`,
     );
-    if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
+    await settlePaymentJob(tx, job);
   });
 }

@@ -15,23 +15,13 @@ const orderSchema = z.object({
   amount_paid: money.nullable(),
   amount_due: money,
   attempts: z.number().int().nonnegative(),
+  // Other orders on the account can carry any notes; empty ones arrive as [].
   notes: z
-    .unknown()
-    .optional()
-    .transform((value) => {
-      if (!value || typeof value !== 'object') return {};
-      return {
-        kwikbus_app:
-          'kwikbus_app' in value && typeof value.kwikbus_app === 'string'
-            ? value.kwikbus_app
-            : undefined,
-        kwikbus_environment:
-          'kwikbus_environment' in value &&
-          typeof value.kwikbus_environment === 'string'
-            ? value.kwikbus_environment
-            : undefined,
-      };
-    }),
+    .object({
+      kwikbus_app: z.string().optional().catch(undefined),
+      kwikbus_environment: z.string().optional().catch(undefined),
+    })
+    .catch({}),
 });
 const paymentSchema = z.object({
   id: providerId('pay'),
@@ -160,6 +150,15 @@ export function razorpay(environment: RazorpayEnvironment) {
     if (!parsed.success) throw unavailable('shape');
     return parsed.data;
   }
+  // At most one full page of 100: a short or inconsistent count is not evidence.
+  async function collection<T>(path: string, item: z.ZodType<T>) {
+    const { count, items } = await request(
+      path,
+      z.object({ count: z.number().int(), items: z.array(item) }),
+    );
+    if (count !== items.length || count > 100) throw new ProviderUnavailable();
+    return items;
+  }
   return {
     keyId: key,
     createOrder(receipt: string, amount: number) {
@@ -191,13 +190,7 @@ export function razorpay(environment: RazorpayEnvironment) {
       providerId('order').parse(orderId);
       // Razorpay's per-order payments endpoint has no documented pagination.
       // An overfull collection is a case, never a claim that no payment exists.
-      const result = await request(
-        `/orders/${orderId}/payments`,
-        z.object({ count: z.number().int(), items: z.array(paymentSchema) }),
-      );
-      if (result.count !== result.items.length || result.count > 100)
-        throw new ProviderUnavailable();
-      return result.items;
+      return collection(`/orders/${orderId}/payments`, paymentSchema);
     },
     async findOrders(receipt: string) {
       z.uuid().parse(receipt);
@@ -208,14 +201,9 @@ export function razorpay(environment: RazorpayEnvironment) {
           count: '100',
           skip: String(page * 100),
         });
-        const result = await request(
-          `/orders?${query}`,
-          z.object({ count: z.number().int(), items: z.array(orderSchema) }),
-        );
-        if (result.count !== result.items.length)
-          throw new ProviderUnavailable();
-        exact.push(...result.items.filter((o) => o.receipt === receipt));
-        if (result.items.length < 100) return exact;
+        const orders = await collection(`/orders?${query}`, orderSchema);
+        exact.push(...orders.filter((o) => o.receipt === receipt));
+        if (orders.length < 100) return exact;
       }
       throw new ProviderUnavailable();
     },
@@ -232,13 +220,7 @@ export function razorpay(environment: RazorpayEnvironment) {
     },
     async refunds(paymentId: string) {
       providerId('pay').parse(paymentId);
-      const result = await request(
-        `/payments/${paymentId}/refunds`,
-        z.object({ count: z.number().int(), items: z.array(refundSchema) }),
-      );
-      if (result.count !== result.items.length || result.count > 100)
-        throw new ProviderUnavailable();
-      return result.items;
+      return collection(`/payments/${paymentId}/refunds`, refundSchema);
     },
   };
 }

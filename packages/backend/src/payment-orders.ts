@@ -1,11 +1,9 @@
 import type { Database } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
-import { lockTrip } from './commands';
 import {
-  finishPaymentJob,
   type PaymentJob,
-  requirePaymentLease,
-  StalePaymentLease,
+  settlePaymentJob,
+  withTripLease,
 } from './payment-jobs';
 import { checkoutRecord, paymentCase } from './payment-state';
 import { type RazorpayEnvironment, razorpay } from './razorpay';
@@ -18,18 +16,17 @@ export async function createCheckoutOrder(
   const provider = razorpay(env);
   const initial = await checkoutRecord(db, job.resourceId);
   if (!initial) throw new Error('Checkout job resource missing');
-  const create = await db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, initial.tripId);
-    await requirePaymentLease(tx, job);
-    const current = await checkoutRecord(tx, initial.id);
+  const { id, tripId } = initial;
+  const create = await withTripLease(db, tripId, job, async (tx, trip) => {
+    const current = await checkoutRecord(tx, id);
     if (current.keyId !== provider.keyId)
       throw new Error('Payment key changed');
     if (current.state !== 'PENDING') {
       if (current.state === 'CREATING')
         await tx.execute(
-          sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${current.id}`,
+          sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${id}`,
         );
-      if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
+      await settlePaymentJob(tx, job);
       return false;
     }
     const eligible =
@@ -37,13 +34,13 @@ export async function createCheckoutOrder(
       AND expires_at>=${trip?.timestamp}::timestamptz+interval '90 seconds'`);
     if (!trip || trip.sales_state === 'CANCELLED' || !eligible.rowCount) {
       await tx.execute(
-        sql`UPDATE checkout_attempts SET state='CLOSED' WHERE id=${current.id}`,
+        sql`UPDATE checkout_attempts SET state='CLOSED' WHERE id=${id}`,
       );
-      if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
+      await settlePaymentJob(tx, job);
       return false;
     }
     await tx.execute(
-      sql`UPDATE checkout_attempts SET state='CREATING',started_at=clock_timestamp() WHERE id=${current.id}`,
+      sql`UPDATE checkout_attempts SET state='CREATING',started_at=clock_timestamp() WHERE id=${id}`,
     );
     return true;
   });
@@ -52,42 +49,31 @@ export async function createCheckoutOrder(
   // A lease replacement will reconcile this receipt; it will never POST again.
   let order;
   try {
-    order = await provider.createOrder(initial.id, initial.amount);
+    order = await provider.createOrder(id, initial.amount);
   } catch {
-    await db.transaction(async (tx) => {
-      await lockTrip(tx, initial.tripId);
-      await requirePaymentLease(tx, job);
+    return withTripLease(db, tripId, job, async (tx) => {
       await tx.execute(
-        sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${initial.id} AND order_id IS NULL AND state='CREATING'`,
+        sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${id} AND order_id IS NULL AND state='CREATING'`,
       );
-      if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
+      await settlePaymentJob(tx, job);
     });
-    return;
   }
-  await db.transaction(async (tx) => {
-    await lockTrip(tx, initial.tripId);
-    await requirePaymentLease(tx, job);
-    const current = await checkoutRecord(tx, initial.id);
+  await withTripLease(db, tripId, job, async (tx) => {
+    const current = await checkoutRecord(tx, id);
     if (
-      order.receipt !== initial.id ||
+      order.receipt !== id ||
       order.amount !== initial.amount ||
       order.currency !== initial.currency ||
       (current.orderId && current.orderId !== order.id)
     ) {
-      await paymentCase(
-        tx,
-        `order:${initial.id}`,
-        'ORDER_AMBIGUOUS',
-        initial.id,
-      );
+      await paymentCase(tx, `order:${id}`, 'ORDER_AMBIGUOUS', id);
       await tx.execute(
-        sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${initial.id} AND order_id IS NULL`,
+        sql`UPDATE checkout_attempts SET state='UNKNOWN' WHERE id=${id} AND order_id IS NULL`,
       );
-    } else {
+    } else
       await tx.execute(
-        sql`UPDATE checkout_attempts SET order_id=${order.id},state=CASE WHEN state IN ('CREATING','UNKNOWN') THEN 'READY' ELSE state END WHERE id=${initial.id}`,
+        sql`UPDATE checkout_attempts SET order_id=${order.id},state=CASE WHEN state IN ('CREATING','UNKNOWN') THEN 'READY' ELSE state END WHERE id=${id}`,
       );
-    }
-    if (!(await finishPaymentJob(tx, job))) throw new StalePaymentLease();
+    await settlePaymentJob(tx, job);
   });
 }

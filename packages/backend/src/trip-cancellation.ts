@@ -1,14 +1,14 @@
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 import { cancelLockedBooking } from './cancellation';
 import { lockTrip } from './commands';
 import {
   enqueuePaymentJob,
-  finishPaymentJob,
   type PaymentJob,
-  requirePaymentLease,
-  StalePaymentLease,
+  settlePaymentJob,
+  withTripLease,
 } from './payment-jobs';
+
 export const tripCancellationReasons = [
   'OPERATOR_CANCELLED',
   'SCHEDULE_CORRECTION',
@@ -44,11 +44,10 @@ export async function requestTripCancellation(
     );
     if (!valid.rowCount)
       throw Error('This command cannot cancel a departed trip');
-    const count = (
-      await tx.execute<{ n: number }>(
-        sql`SELECT count(*)::int AS n FROM bookings WHERE trip_id=${id} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED')`,
-      )
-    ).rows[0].n;
+    const { count } = await firstRow<{ count: number }>(
+      tx,
+      sql`SELECT count(*)::int FROM bookings WHERE trip_id=${id} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED')`,
+    );
     if (count > maxAffected)
       throw Error('Affected booking count exceeds the reviewed maximum');
     await tx.execute(
@@ -62,37 +61,30 @@ export async function requestTripCancellation(
   });
 }
 export async function drainTripCancellation(db: Database, job: PaymentJob) {
-  return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, job.resourceId);
-    await requirePaymentLease(tx, job);
-    const record = await tx.execute<{ actor: string }>(
-      sql`SELECT actor FROM trip_cancellations WHERE trip_id=${job.resourceId}`,
+  const tripId = job.resourceId;
+  return withTripLease(db, tripId, job, async (tx, trip) => {
+    const record = await firstRow<{ actor: string }>(
+      tx,
+      sql`SELECT actor FROM trip_cancellations WHERE trip_id=${tripId}`,
     );
-    if (!trip || trip.sales_state !== 'CANCELLED' || !record.rowCount)
+    if (trip?.sales_state !== 'CANCELLED' || !record)
       throw Error('Invalid trip cancellation job');
     // Three bookings bound SQL round-trips well below the 45s lease. Each completed
     // batch commits its refunds/history/progress; a killed batch rolls back whole.
-    const rows = (
-      await tx.execute<{ id: string }>(
-        sql`SELECT id FROM bookings WHERE trip_id=${job.resourceId} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED') ORDER BY status,created_at,id LIMIT 3`,
-      )
-    ).rows;
-    let processed = 0;
-    for (const booking of rows)
-      if (
-        await cancelLockedBooking(tx, booking.id, record.rows[0].actor, 'TRIP')
-      )
-        processed++;
-    const more = (
-      await tx.execute(
-        sql`SELECT id FROM bookings WHERE trip_id=${job.resourceId} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED') LIMIT 1`,
-      )
-    ).rowCount;
-    await tx.execute(
-      sql`UPDATE trip_cancellations SET processed_bookings=processed_bookings+${processed},completed_at=CASE WHEN ${Boolean(more)} THEN NULL ELSE clock_timestamp() END WHERE trip_id=${job.resourceId}`,
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM bookings WHERE trip_id=${tripId} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED') ORDER BY status,created_at,id LIMIT 3`,
     );
-    if (!(await finishPaymentJob(tx, job, more ? 1 : undefined)))
-      throw new StalePaymentLease();
+    let processed = 0;
+    for (const { id } of rows)
+      if (await cancelLockedBooking(tx, id, record.actor, 'TRIP')) processed++;
+    const { more } = await firstRow<{ more: boolean }>(
+      tx,
+      sql`SELECT EXISTS(SELECT 1 FROM bookings WHERE trip_id=${tripId} AND status IN ('HELD','PAYMENT_PENDING','CONFIRMED')) AS more`,
+    );
+    await tx.execute(
+      sql`UPDATE trip_cancellations SET processed_bookings=processed_bookings+${processed},completed_at=CASE WHEN ${more} THEN NULL ELSE clock_timestamp() END WHERE trip_id=${tripId}`,
+    );
+    await settlePaymentJob(tx, job, more ? 1 : undefined);
     return processed;
   });
 }

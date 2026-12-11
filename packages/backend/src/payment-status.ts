@@ -1,4 +1,4 @@
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 import { failure } from './commands';
 import { checkoutRecord } from './payment-state';
@@ -10,27 +10,27 @@ export async function paymentStatus(
   userId: string,
   id: string,
 ) {
-  const row = (
-    await db.execute<{
+  const row = await firstRow<{
+    id: string;
+    status: string;
+    eligible: boolean;
+    tripCancelled: boolean;
+    checkout: {
       id: string;
-      status: string;
-      eligible: boolean;
-      tripCancelled: boolean;
-      checkout: {
-        id: string;
-        state: string;
-        orderId: string | null;
-        keyId: string;
-        amount: number;
-        currency: string;
-        unresolved: boolean;
-        checking: boolean;
-      } | null;
-      refunds: string[];
-      needsReview: boolean;
-      remainingSeconds: number;
-    }>(sql`
-    SELECT b.id,t.sales_state='CANCELLED' AS "tripCancelled",
+      state: string;
+      orderId: string | null;
+      keyId: string;
+      amount: number;
+      currency: string;
+      unresolved: boolean;
+      checking: boolean;
+    } | null;
+    refunds: string[];
+    needsReview: boolean;
+    remainingSeconds: number;
+  }>(
+    db,
+    sql`SELECT b.id,t.sales_state='CANCELLED' AS "tripCancelled",
       greatest(0,floor(extract(epoch from b.expires_at-statement_timestamp())))::int AS "remainingSeconds",
       CASE WHEN b.status IN ('HELD','PAYMENT_PENDING') AND b.expires_at<=statement_timestamp() THEN 'EXPIRED' ELSE b.status END status,
       t.sales_state<>'CANCELLED' AND b.expires_at>=statement_timestamp()+interval '90 seconds' AND b.status IN ('HELD','PAYMENT_PENDING') AS eligible,
@@ -43,8 +43,8 @@ export async function paymentStatus(
       (EXISTS(SELECT 1 FROM payment_cases pc JOIN checkout_attempts c ON c.id=pc.checkout_id JOIN payment_intents i ON i.id=c.intent_id WHERE i.booking_id=b.id AND pc.state='OPEN') OR
        EXISTS(SELECT 1 FROM payment_jobs j JOIN checkout_attempts c ON c.id=j.resource_id JOIN payment_intents i ON i.id=c.intent_id
          WHERE i.booking_id=b.id AND j.kind IN ('ORDER','RECONCILE') AND j.state='FAILED')) AS "needsReview"
-    FROM bookings b JOIN trips t ON t.id=b.trip_id WHERE b.id=${id} AND b.user_id=${userId}`)
-  ).rows[0];
+    FROM bookings b JOIN trips t ON t.id=b.trip_id WHERE b.id=${id} AND b.user_id=${userId}`,
+  );
   if (!row) return null;
   const enabled = env.PAYMENTS_ENABLED === 'true',
     c = row.checkout;

@@ -5,10 +5,10 @@ import {
   integer,
   pgTable,
   text,
-  timestamp,
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { instant } from './columns';
 
 // Transactional outbox and work queue in one table. Only local resource IDs;
 // business records retain immutable amounts and provider identities.
@@ -20,18 +20,12 @@ export const paymentJobs = pgTable(
     resourceId: uuid('resource_id').notNull(),
     state: text('state').notNull().default('QUEUED'),
     attempts: integer('attempts').notNull().default(0),
-    availableAt: timestamp('available_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    availableAt: instant('available_at').notNull().defaultNow(),
     leaseToken: uuid('lease_token'),
-    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    leaseExpiresAt: instant('lease_expires_at'),
     failureCode: text('failure_code'),
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: instant('created_at').notNull().defaultNow(),
+    updatedAt: instant('updated_at').notNull().defaultNow(),
   },
   (t) => [
     unique('payment_job_resource').on(t.kind, t.resourceId),

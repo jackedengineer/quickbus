@@ -15,6 +15,7 @@ import { cancellationRoutes } from './cancellation-routes';
 import { catalog, citySuggestions, searchTrips, tripDetails } from './catalog';
 import { context } from './context';
 import { healthAccessAllowed } from './health-access';
+import { getById, uuid, versionedCommand } from './http';
 import { maintenanceHealth } from './maintenance';
 import { receivePaymentWebhook } from './payment-inbox';
 import { paymentRoutes } from './payment-routes';
@@ -139,14 +140,12 @@ export function createApp() {
     });
   });
   app.use(express.json({ limit: '16kb' }));
-  const uuid = z.uuid();
   app.get('/api/v1/catalog', async (_request, response) =>
     response.json(await catalog(context().db)),
   );
   app.get('/api/v1/cities', async (request, response) => {
     const q = z
-      .object({ q: z.string().trim().max(100).default('') })
-      .strict()
+      .strictObject({ q: z.string().trim().max(100).default('') })
       .safeParse(request.query);
     return q.success
       ? response.json({ cities: await citySuggestions(context().db, q.data.q) })
@@ -165,21 +164,12 @@ export function createApp() {
     const result = await searchTrips(context().db, input.data);
     return response.status(result.status).json(result.body);
   });
-  app.get('/api/v1/trips/:id', async (request, response) => {
-    const id = uuid.safeParse(request.params.id);
-    if (!id.success)
-      return response.status(400).json({ code: 'INVALID_REQUEST' });
-    const trip = await tripDetails(context().db, id.data);
-    return trip
-      ? response.json(trip)
-      : response.status(404).json({ code: 'TRIP_NOT_FOUND' });
-  });
-  app.get('/api/v1/trips/:id/seats', async (request, response) => {
-    const id = uuid.safeParse(request.params.id);
-    if (!id.success)
-      return response.status(400).json({ code: 'INVALID_REQUEST' });
-    return response.json({ seats: await listSeats(context().db, id.data) });
-  });
+  getById(app, '/api/v1/trips/:id', 'TRIP_NOT_FOUND', (id) =>
+    tripDetails(context().db, id),
+  );
+  getById(app, '/api/v1/trips/:id/seats', 'TRIP_NOT_FOUND', async (id) => ({
+    seats: await listSeats(context().db, id),
+  }));
   app.use(
     ['/api/v1/holds', '/api/v1/bookings'],
     async (request, response, next) => {
@@ -203,7 +193,7 @@ export function createApp() {
   app.post('/api/v1/holds', async (request, response) => {
     const key = uuid.safeParse(request.headers['idempotency-key']);
     const input = z
-      .object({
+      .strictObject({
         tripId: uuid,
         seatLabels: z
           .array(z.string().min(1).max(8))
@@ -215,7 +205,6 @@ export function createApp() {
         pickupStopId: uuid.optional(),
         dropStopId: uuid.optional(),
       })
-      .strict()
       .refine((v) => Boolean(v.pickupStopId) === Boolean(v.dropStopId))
       .safeParse(request.body);
     if (!key.success || !input.success)
@@ -239,48 +228,22 @@ export function createApp() {
       bookings: await getBookings(context().db, response.locals.userId),
     }),
   );
-  app.get('/api/v1/bookings/:id', async (request, response) => {
-    const id = uuid.safeParse(request.params.id);
-    if (!id.success)
-      return response.status(400).json({ code: 'INVALID_REQUEST' });
-    const booking = await reservationReview(
-      context().db,
-      response.locals.userId,
-      id.data,
-    );
-    return booking
-      ? response.json(booking)
-      : response.status(404).json({ code: 'BOOKING_NOT_FOUND' });
-  });
-  app.patch('/api/v1/bookings/:id/details', async (request, response) => {
-    const id = uuid.safeParse(request.params.id),
-      key = uuid.safeParse(request.headers['idempotency-key']);
-    const version = request.headers['if-match'];
-    if (version === undefined)
-      return response.status(428).json({ code: 'VERSION_REQUIRED' });
-    const input = reservationDetailsInput.safeParse(request.body);
-    if (
-      !id.success ||
-      !key.success ||
-      typeof version !== 'string' ||
-      !/^"[1-9][0-9]{0,8}"$/.test(version) ||
-      !input.success
-    )
-      return response.status(400).json({
-        code: 'INVALID_DETAILS',
-        detail:
-          'Enter a name for each seat, valid stops and an optional international phone number.',
-      });
-    const result = await saveReservationDetails(
-      context().db,
-      response.locals.userId,
-      id.data,
-      key.data,
-      Number(version.slice(1, -1)),
-      input.data,
-    );
-    return response.status(result.status).json(result.body);
-  });
+  getById(app, '/api/v1/bookings/:id', 'BOOKING_NOT_FOUND', (id, userId) =>
+    reservationReview(context().db, userId, id),
+  );
+  versionedCommand(
+    app,
+    'patch',
+    'details',
+    reservationDetailsInput,
+    ({ userId, id, key, version }, input) =>
+      saveReservationDetails(context().db, userId, id, key, version, input),
+    {
+      code: 'INVALID_DETAILS',
+      detail:
+        'Enter a name for each seat, valid stops and an optional international phone number.',
+    },
+  );
   app.post('/api/v1/bookings/:id/release', async (request, response) => {
     const id = uuid.safeParse(request.params.id),
       key = uuid.safeParse(request.headers['idempotency-key']);
@@ -296,19 +259,12 @@ export function createApp() {
   });
   app.use(
     (
-      error: unknown,
+      error: { cause?: { code?: unknown }; code?: unknown; type?: unknown },
       _request: express.Request,
       response: express.Response,
       _next: express.NextFunction,
     ) => {
-      const cause =
-        error && typeof error === 'object' && 'cause' in error
-          ? error.cause
-          : error;
-      const code =
-        cause && typeof cause === 'object' && 'code' in cause
-          ? cause.code
-          : null;
+      const { code } = error.cause ?? error;
       if (code === '55P03' || code === '57014') {
         response.setHeader('Retry-After', '1');
         response.status(409).json({
@@ -317,13 +273,7 @@ export function createApp() {
         });
         return;
       }
-      if (
-        error instanceof SyntaxError ||
-        (error &&
-          typeof error === 'object' &&
-          'type' in error &&
-          error.type === 'entity.too.large')
-      ) {
+      if (error instanceof SyntaxError || error.type === 'entity.too.large') {
         response.status(400).json({ code: 'INVALID_REQUEST' });
         return;
       }

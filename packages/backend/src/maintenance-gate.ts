@@ -1,4 +1,4 @@
-import type { Database } from '@kwikbus/db';
+import { type Database, firstRow } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
 
 // Neon's free plan suspends the compute after five idle minutes and allows 100
@@ -50,16 +50,18 @@ export function nextRunAt(due: number | null, now: number) {
 // The earliest moment the minute jobs have something to do: a hold that expires,
 // a payment job or email that becomes due, or a crashed lease to reclaim.
 export async function nextDueWork(db: Database) {
-  const result = await db.execute<{ due: number | string | null }>(sql`SELECT
+  const { due } = await firstRow<{ due: number | string | null }>(
+    db,
+    sql`SELECT
     (extract(epoch FROM least(
       (SELECT min(expires_at) FROM bookings WHERE status IN ('HELD','PAYMENT_PENDING')),
       (SELECT min(CASE WHEN state='RUNNING' THEN lease_expires_at ELSE available_at END)
         FROM payment_jobs WHERE state IN ('QUEUED','RUNNING') AND attempts<32),
       (SELECT min(CASE WHEN state='RUNNING' THEN lease_expires_at ELSE available_at END)
         FROM booking_notifications WHERE state IN ('QUEUED','RUNNING') AND attempts<16)
-    ))*1000)::float8 AS due`);
-  const due = result.rows[0]?.due;
-  return due === null || due === undefined ? null : Number(due);
+    ))*1000)::float8 AS due`,
+  );
+  return due === null ? null : Number(due);
 }
 
 export async function scheduleNextRun(

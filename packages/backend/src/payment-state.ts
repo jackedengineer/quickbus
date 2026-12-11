@@ -1,11 +1,11 @@
-import type { Database, Transaction } from '@kwikbus/db';
+import { type Database, firstRow, type Transaction } from '@kwikbus/db';
 import { sql } from '@kwikbus/db/schema';
-import { lockTrip } from './commands';
+import { endBooking, lockTrip, recordEvent } from './commands';
 import { enqueueBookingNotification } from './notification-queue';
 import { enqueuePaymentJob } from './payment-jobs';
 import type { ProviderPayment } from './razorpay';
 
-export type CheckoutRecord = {
+type CheckoutRecord = {
   id: string;
   intentId: string;
   bookingId: string;
@@ -16,26 +16,24 @@ export type CheckoutRecord = {
   state: string;
   orderId: string | null;
   startedAt: string | null;
-  createdAt: string;
-  number: number;
 };
-export async function checkoutRecord(db: Database | Transaction, id: string) {
-  return (
-    await db.execute<CheckoutRecord>(sql`SELECT c.id,c.intent_id AS "intentId",i.booking_id AS "bookingId",b.trip_id AS "tripId",
-    i.amount,i.currency,i.key_id AS "keyId",c.state,c.order_id AS "orderId",c.started_at::text AS "startedAt",c.created_at::text AS "createdAt",c.number
-    FROM checkout_attempts c JOIN payment_intents i ON i.id=c.intent_id JOIN bookings b ON b.id=i.booking_id WHERE c.id=${id}`)
-  ).rows[0];
-}
-export async function paymentCase(
+
+export const checkoutRecord = (db: Database | Transaction, id: string) =>
+  firstRow<CheckoutRecord>(
+    db,
+    sql`SELECT c.id,c.intent_id AS "intentId",i.booking_id AS "bookingId",b.trip_id AS "tripId",
+    i.amount,i.currency,i.key_id AS "keyId",c.state,c.order_id AS "orderId",c.started_at::text AS "startedAt"
+    FROM checkout_attempts c JOIN payment_intents i ON i.id=c.intent_id JOIN bookings b ON b.id=i.booking_id WHERE c.id=${id}`,
+  );
+export const paymentCase = (
   tx: Transaction,
   key: string,
   reason: string,
   checkoutId: string | null = null,
-) {
-  await tx.execute(
+) =>
+  tx.execute(
     sql`INSERT INTO payment_cases(id,case_key,reason,checkout_id) VALUES(${crypto.randomUUID()},${key},${reason},${checkoutId}) ON CONFLICT(case_key) DO NOTHING`,
   );
-}
 export async function ensureRefund(
   tx: Transaction,
   paymentId: string,
@@ -44,11 +42,10 @@ export async function ensureRefund(
   await tx.execute(
     sql`INSERT INTO payment_refunds(id,payment_id,amount) VALUES(${crypto.randomUUID()},${paymentId},${amount}) ON CONFLICT(payment_id) DO NOTHING`,
   );
-  const refund = (
-    await tx.execute<{ id: string }>(
-      sql`SELECT id FROM payment_refunds WHERE payment_id=${paymentId}`,
-    )
-  ).rows[0];
+  const refund = await firstRow<{ id: string }>(
+    tx,
+    sql`SELECT id FROM payment_refunds WHERE payment_id=${paymentId}`,
+  );
   await enqueuePaymentJob(tx, 'REFUND', refund.id);
 }
 
@@ -65,17 +62,17 @@ export async function applyPaymentObservation(
   const trip = await lockTrip(tx, initial.tripId);
   const checkout = await checkoutRecord(tx, checkoutId);
   if (!checkout || !trip) throw new Error('Payment booking unavailable');
-  const prior = (
-    await tx.execute<{
-      checkoutId: string;
-      intentId: string;
-      state: string;
-      disposition: string;
-      amount: number;
-      currency: string;
-    }>(sql`
-    SELECT checkout_id AS "checkoutId",intent_id AS "intentId",state,disposition,amount,currency FROM provider_payments WHERE id=${payment.id}`)
-  ).rows[0];
+  const prior = await firstRow<{
+    checkoutId: string;
+    intentId: string;
+    state: string;
+    disposition: string;
+    amount: number;
+    currency: string;
+  }>(
+    tx,
+    sql`SELECT checkout_id AS "checkoutId",intent_id AS "intentId",state,disposition,amount,currency FROM provider_payments WHERE id=${payment.id}`,
+  );
   if (
     checkout.keyId !== keyId ||
     checkout.orderId !== payment.order_id ||
@@ -138,14 +135,18 @@ export async function applyPaymentObservation(
     await ensureRefund(tx, payment.id, payment.amount);
     return;
   }
-  const booking = (
-    await tx.execute<{ status: string; eligible: boolean; owned: boolean }>(sql`
-    SELECT b.status,b.expires_at>${trip.timestamp}::timestamptz AS eligible,
+  const booking = await firstRow<{
+    status: string;
+    eligible: boolean;
+    owned: boolean;
+  }>(
+    tx,
+    sql`SELECT b.status,b.expires_at>${trip.timestamp}::timestamptz AS eligible,
       EXISTS(SELECT 1 FROM booking_items WHERE booking_id=b.id) AND NOT EXISTS(
         SELECT 1 FROM booking_items i WHERE i.booking_id=b.id AND NOT EXISTS(
           SELECT 1 FROM seat_allocations a WHERE a.booking_id=i.booking_id AND a.trip_id=i.trip_id AND a.seat_label=i.seat_label)) AS owned
-    FROM bookings b WHERE id=${checkout.bookingId}`)
-  ).rows[0];
+    FROM bookings b WHERE id=${checkout.bookingId}`,
+  );
   const alreadyFulfilled = await tx.execute(
     sql`SELECT id FROM provider_payments WHERE intent_id=${checkout.intentId} AND disposition='FULFILLED' LIMIT 1`,
   );
@@ -164,9 +165,7 @@ export async function applyPaymentObservation(
     await tx.execute(
       sql`UPDATE bookings SET status='CONFIRMED' WHERE id=${checkout.bookingId}`,
     );
-    await tx.execute(
-      sql`INSERT INTO booking_events(id,booking_id,type) VALUES(${crypto.randomUUID()},${checkout.bookingId},'CONFIRMED') ON CONFLICT DO NOTHING`,
-    );
+    await recordEvent(tx, checkout.bookingId, 'CONFIRMED');
     await enqueueBookingNotification(tx, checkout.bookingId, 'CONFIRMED');
   } else {
     if (
@@ -175,17 +174,8 @@ export async function applyPaymentObservation(
         !booking.owned ||
         payment.status === 'refunded' ||
         payment.amount_refunded > 0)
-    ) {
-      await tx.execute(
-        sql`UPDATE bookings SET status='CANCELLED' WHERE id=${checkout.bookingId}`,
-      );
-      await tx.execute(
-        sql`DELETE FROM seat_allocations WHERE booking_id=${checkout.bookingId}`,
-      );
-      await tx.execute(
-        sql`INSERT INTO booking_events(id,booking_id,type) VALUES(${crypto.randomUUID()},${checkout.bookingId},'CANCELLED') ON CONFLICT DO NOTHING`,
-      );
-    }
+    )
+      await endBooking(tx, checkout.bookingId);
     await tx.execute(
       sql`UPDATE provider_payments SET disposition='REFUND' WHERE id=${payment.id}`,
     );

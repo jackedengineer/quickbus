@@ -5,13 +5,12 @@ import {
   integer,
   pgTable,
   text,
-  timestamp,
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { bookings } from './booking-schema';
+import { instant } from './columns';
 
-const instant = (name: string) => timestamp(name, { withTimezone: true });
 // One durable delivery per lifecycle event. Recipient/body stay in the owned
 // booking snapshot; only their digest is stored here to fence changed retries.
 export const bookingNotifications = pgTable(
