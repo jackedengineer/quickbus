@@ -2,7 +2,7 @@ import type { SearchPage } from '@kwikbus/contracts';
 import { Link } from '@tanstack/react-router';
 import { ErrorMessage } from './error-message';
 import { Icon } from './icon';
-import { dateInIndia, day, money, time } from './models';
+import { dateInIndia, day, daysLater, money, time } from './models';
 import type { SearchValues } from './search';
 export function TripResults({
   page,
@@ -70,6 +70,7 @@ export function TripResults({
           const duration = Math.round(
             (Date.parse(trip.arrivalAt) - Date.parse(trip.departureAt)) / 60000,
           );
+          const nights = daysLater(trip.departureAt, trip.arrivalAt);
           return (
             <article className="trip-card" key={trip.id}>
               <div className="trip-overview">
@@ -89,8 +90,9 @@ export function TripResults({
                   <div className="trip-arrival">
                     <strong>
                       {time(trip.arrivalAt)}
-                      {dateInIndia(trip.arrivalAt) !==
-                        dateInIndia(trip.departureAt) && <sup>+1 day</sup>}
+                      {nights > 0 && (
+                        <sup>{`+${nights} ${nights === 1 ? 'day' : 'days'}`}</sup>
+                      )}
                     </strong>
                     <span>{trip.destination}</span>
                   </div>

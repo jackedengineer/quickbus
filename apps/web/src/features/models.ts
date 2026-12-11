@@ -55,4 +55,6 @@ export const day = (value: string) =>
   dayFormatter.format(new Date(`${value}T12:00:00+05:30`));
 export const dateInIndia = (value: string | Date) =>
   dateFormatter.format(new Date(value));
+export const daysLater = (from: string, to: string) =>
+  (Date.parse(dateInIndia(to)) - Date.parse(dateInIndia(from))) / 86_400_000;
 export const time = (value: string) => timeFormatter.format(new Date(value));

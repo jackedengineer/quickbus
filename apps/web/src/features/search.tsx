@@ -73,7 +73,9 @@ export function SearchForm({
   const changeDay = (offset: number) => {
     const d = new Date(`${values.date}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() + offset);
-    update({ ...values, date: d.toISOString().slice(0, 10) });
+    const date = d.toISOString().slice(0, 10);
+    setMonth(date.slice(0, 7));
+    update({ ...values, date });
   };
   const first = new Date(`${month}-01T12:00:00Z`);
   const [year, monthNumber] = month.split('-').map(Number);
