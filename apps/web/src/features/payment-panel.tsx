@@ -1,9 +1,47 @@
 import type { ReservationReview } from '@kwikbus/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { type Problem, sendJson } from './api';
 import { Dialog } from './dialog';
+import { ErrorMessage } from './error-message';
 import { money } from './models';
 import { checkoutMessage, type PaymentState } from './razorpay-checkout';
+import { refreshOnReturn, whenVisible } from './visibility';
 
+// The first match wins, so settled outcomes come before payment progress.
+function paymentMessage(state: PaymentState, wasConfirmed: boolean) {
+  const { status, tripCancelled, refunds, checkout } = state;
+  if (status === 'CONFIRMED' && !tripCancelled)
+    return 'Your seats are confirmed in this portfolio demo. No real travel ticket is issued.';
+  if (refunds.length) {
+    if (refunds.every((s) => s === 'PROCESSED'))
+      return 'Your test payment has been refunded.';
+    if (refunds.includes('NEEDS_REVIEW'))
+      return 'Your refund needs review. Keep your reservation reference.';
+    return wasConfirmed && status === 'CANCELLED'
+      ? 'Your booking is cancelled. Your full test refund is being processed.'
+      : 'Your seats could not be confirmed. Your test payment is being refunded.';
+  }
+  if (tripCancelled)
+    return 'The operator cancelled this trip. We are updating your booking and checking any payment for a full refund. Do not pay again.';
+  if (state.needsReview)
+    return 'Payment recovery needs review. Keep your reservation reference and do not pay again.';
+  if (!state.enabled && ['HELD', 'PAYMENT_PENDING'].includes(status))
+    return 'Test checkout is temporarily paused. Your reservation deadline is unchanged. Any payment already started is still being checked.';
+  if (
+    checkout?.checking ||
+    ['PENDING', 'CREATING', 'UNKNOWN'].includes(checkout?.state ?? '')
+  )
+    return 'Checking your existing payment order. Do not start another payment.';
+  if (checkout?.state === 'FAILED')
+    return 'Razorpay confirmed the attempt failed. No payment was captured.';
+  if (['CANCELLED', 'EXPIRED'].includes(status))
+    return 'This reservation has ended. Any payment still in progress is being checked; a late capture will be refunded.';
+  if (status === 'PAYMENT_PENDING')
+    return 'Passenger details are saved and locked. We will confirm your seats only after payment verification.';
+  return 'Save your passenger details, then continue to Razorpay’s hosted test checkout.';
+}
+
+// Key this panel by booking: its refs and requests belong to one reservation.
 export function PaymentPanel({
   booking,
   ready,
@@ -28,19 +66,19 @@ export function PaymentPanel({
     latest = useRef(0),
     onChanged = useRef(onChange),
     bookingStatus = useRef(booking.status),
-    currentBooking = useRef(booking.id),
     mounted = useRef(true);
   onChanged.current = onChange;
   bookingStatus.current = booking.status;
-  currentBooking.current = booking.id;
+  const canPay = remaining !== null && remaining >= 90;
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      activeCheckout.current = null;
     };
   }, []);
   const reload = useCallback(async () => {
-    if (!mounted.current || currentBooking.current !== booking.id) return;
+    if (!mounted.current) return;
     const sequence = ++latest.current;
     try {
       const response = await fetch(`/api/v1/bookings/${booking.id}/payment`, {
@@ -53,12 +91,7 @@ export function PaymentPanel({
             : 'Payment status could not be loaded.',
         );
       const next = (await response.json()) as PaymentState;
-      if (
-        sequence !== latest.current ||
-        !mounted.current ||
-        currentBooking.current !== booking.id
-      )
-        return;
+      if (sequence !== latest.current || !mounted.current) return;
       setState(next);
       setError('');
       if (
@@ -67,11 +100,7 @@ export function PaymentPanel({
       )
         onChanged.current();
     } catch (cause) {
-      if (
-        sequence === latest.current &&
-        mounted.current &&
-        currentBooking.current === booking.id
-      )
+      if (sequence === latest.current && mounted.current)
         setError(
           cause instanceof Error && cause.name === 'Error'
             ? cause.message
@@ -90,12 +119,6 @@ export function PaymentPanel({
       setOpen(false);
     }
   }, [state?.status, state?.checkout?.state, state?.tripCancelled]);
-  useEffect(
-    () => () => {
-      activeCheckout.current = null;
-    },
-    [booking.id],
-  );
   useEffect(() => {
     void reload();
     return () => {
@@ -103,11 +126,7 @@ export function PaymentPanel({
     };
   }, [reload, booking.version, booking.status]);
   useEffect(() => {
-    const focus = () => {
-      if (document.visibilityState === 'visible') void reload();
-    };
-    window.addEventListener('focus', focus);
-    document.addEventListener('visibilitychange', focus);
+    const stopRefreshing = refreshOnReturn(reload);
     const polling =
       (state?.status === 'CONFIRMED' && !state.tripCancelled) ||
       state?.status === 'PAYMENT_PENDING' ||
@@ -116,12 +135,14 @@ export function PaymentPanel({
       ) ||
       state?.refunds.some((s) => !['PROCESSED', 'NEEDS_REVIEW'].includes(s));
     const timer = polling
-      ? window.setInterval(focus, state?.status === 'CONFIRMED' ? 15000 : 4000)
+      ? window.setInterval(
+          whenVisible(reload),
+          state?.status === 'CONFIRMED' ? 15000 : 4000,
+        )
       : undefined;
     return () => {
-      window.removeEventListener('focus', focus);
-      document.removeEventListener('visibilitychange', focus);
-      if (timer) window.clearInterval(timer);
+      stopRefreshing();
+      window.clearInterval(timer);
     };
   }, [
     reload,
@@ -139,18 +160,13 @@ export function PaymentPanel({
       flight.current = true;
       setBusy(true);
       try {
-        const response = await fetch(
+        const response = await sendJson(
           `/api/v1/bookings/${booking.id}/payment/${verification ? 'verify' : 'refresh'}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ checkoutId, ...verification }),
-            signal: AbortSignal.timeout(15000),
-          },
+          { body: { checkoutId, ...verification }, timeout: 15000 },
         );
         if (!response.ok) throw new Error();
       } catch {
-        if (mounted.current && currentBooking.current === booking.id)
+        if (mounted.current)
           setError(
             'Payment verification is pending. Keep this reservation reference and refresh status; do not pay again.',
           );
@@ -202,13 +218,7 @@ export function PaymentPanel({
   }, [open, hint]);
   function launch() {
     const c = state?.checkout;
-    if (
-      flight.current ||
-      activeCheckout.current ||
-      !c?.canOpen ||
-      remaining === null ||
-      remaining < 90
-    )
+    if (flight.current || activeCheckout.current || !c?.canOpen || !canPay)
       return;
     activeCheckout.current = c.id;
     setError('');
@@ -222,20 +232,11 @@ export function PaymentPanel({
     setNotice('Preparing secure test checkout…');
     pending.current ??= { key: crypto.randomUUID(), version: booking.version };
     try {
-      const response = await fetch(`/api/v1/bookings/${booking.id}/checkout`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': pending.current.key,
-          'If-Match': `"${pending.current.version}"`,
-        },
-        body: JSON.stringify({ policyAccepted: true }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const result = (await response.json()) as {
-        detail?: string;
-        code?: string;
-      };
+      const response = await sendJson(
+        `/api/v1/bookings/${booking.id}/checkout`,
+        { body: { policyAccepted: true }, timeout: 15000, ...pending.current },
+      );
+      const result = (await response.json()) as Problem;
       if (!response.ok) {
         if (response.status < 500 && result.code !== 'RESOURCE_BUSY')
           pending.current = null;
@@ -274,12 +275,7 @@ export function PaymentPanel({
     );
   const confirmed = state.status === 'CONFIRMED' && !state.tripCancelled,
     refunding = state.refunds.length > 0,
-    paused =
-      !state.enabled && ['HELD', 'PAYMENT_PENDING'].includes(state.status);
-  const waiting =
-    state.checkout &&
-    (state.checkout.checking ||
-      ['PENDING', 'CREATING', 'UNKNOWN'].includes(state.checkout.state));
+    unpaid = !confirmed && !refunding;
   return (
     <section
       className="payment-panel"
@@ -321,63 +317,12 @@ export function PaymentPanel({
               : 'Secure payment'}
       </h2>
       <div role="status" aria-live="polite">
-        {confirmed ? (
-          <p>
-            Your seats are confirmed in this portfolio demo. No real travel
-            ticket is issued.
-          </p>
-        ) : refunding ? (
-          <p>
-            {state.refunds.every((s) => s === 'PROCESSED')
-              ? 'Your test payment has been refunded.'
-              : state.refunds.some((s) => s === 'NEEDS_REVIEW')
-                ? 'Your refund needs review. Keep your reservation reference.'
-                : booking.wasConfirmed && state.status === 'CANCELLED'
-                  ? 'Your booking is cancelled. Your full test refund is being processed.'
-                  : 'Your seats could not be confirmed. Your test payment is being refunded.'}
-          </p>
-        ) : state.tripCancelled ? (
-          <p>
-            The operator cancelled this trip. We are updating your booking and
-            checking any payment for a full refund. Do not pay again.
-          </p>
-        ) : state.needsReview ? (
-          <p>
-            Payment recovery needs review. Keep your reservation reference and
-            do not pay again.
-          </p>
-        ) : paused ? (
-          <p>
-            Test checkout is temporarily paused. Your reservation deadline is
-            unchanged. Any payment already started is still being checked.
-          </p>
-        ) : waiting ? (
-          <p>
-            Checking your existing payment order. Do not start another payment.
-          </p>
-        ) : state.checkout?.state === 'FAILED' ? (
-          <p>Razorpay confirmed the attempt failed. No payment was captured.</p>
-        ) : ['CANCELLED', 'EXPIRED'].includes(state.status) ? (
-          <p>
-            This reservation has ended. Any payment still in progress is being
-            checked; a late capture will be refunded.
-          </p>
-        ) : state.status === 'PAYMENT_PENDING' ? (
-          <p>
-            Passenger details are saved and locked. We will confirm your seats
-            only after payment verification.
-          </p>
-        ) : (
-          <p>
-            Save your passenger details, then continue to Razorpay’s hosted test
-            checkout.
-          </p>
-        )}
+        <p>{paymentMessage(state, booking.wasConfirmed)}</p>
         {confirmed && refunding && (
           <p>
             {state.refunds.every((s) => s === 'PROCESSED')
               ? 'An additional test payment has been refunded. Your booking remains confirmed.'
-              : state.refunds.some((s) => s === 'NEEDS_REVIEW')
+              : state.refunds.includes('NEEDS_REVIEW')
                 ? 'An additional payment refund needs review. Keep your booking reference and do not pay again.'
                 : 'An additional test payment is being refunded. Your booking remains confirmed.'}
           </p>
@@ -392,17 +337,12 @@ export function PaymentPanel({
           ['HELD', 'PAYMENT_PENDING'].includes(state.status) &&
           state.enabled &&
           !state.tripCancelled &&
-          !confirmed &&
-          !refunding &&
+          unpaid &&
           !state.checkout?.canOpen &&
           state.checkout?.state !== 'FAILED' && <p>{notice}</p>}
       </div>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {!confirmed && !refunding && state.canStart && (
+      <ErrorMessage message={error} />
+      {unpaid && state.canStart && (
         <>
           <label className="payment-consent">
             <input
@@ -418,14 +358,7 @@ export function PaymentPanel({
           <button
             type="button"
             className="continue-button"
-            disabled={
-              !ready ||
-              !accepted ||
-              busy ||
-              open ||
-              remaining === null ||
-              remaining < 90
-            }
+            disabled={!ready || !accepted || busy || open || !canPay}
             onClick={() => void start()}
           >
             {busy
@@ -439,26 +372,22 @@ export function PaymentPanel({
           )}
         </>
       )}
-      {!confirmed && !refunding && state.checkout?.canOpen && (
+      {unpaid && state.checkout?.canOpen && (
         <button
           type="button"
           className="continue-button"
-          disabled={busy || open || remaining === null || remaining < 90}
-          onClick={() => void launch()}
+          disabled={busy || open || !canPay}
+          onClick={launch}
         >
           {open ? 'Checkout open…' : 'Open Razorpay test checkout'}
         </button>
       )}
-      {!state.tripCancelled &&
-        !confirmed &&
-        !refunding &&
-        remaining !== null &&
-        remaining < 90 && (
-          <p>
-            The payment-start window has closed. Check status before making
-            another reservation.
-          </p>
-        )}
+      {!state.tripCancelled && unpaid && remaining !== null && !canPay && (
+        <p>
+          The payment-start window has closed. Check status before making
+          another reservation.
+        </p>
+      )}
       {state.checkout && (
         <button
           type="button"

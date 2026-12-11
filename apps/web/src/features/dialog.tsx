@@ -28,9 +28,7 @@ export function Dialog({
       const target =
         opener instanceof HTMLElement && opener.isConnected
           ? opener
-          : returnFocusId
-            ? document.getElementById(returnFocusId)
-            : null;
+          : document.getElementById(returnFocusId ?? '');
       target?.focus({ preventScroll: true });
     };
   }, []);

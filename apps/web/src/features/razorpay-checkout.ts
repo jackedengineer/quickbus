@@ -47,18 +47,15 @@ export function checkoutMessage(
   const m = data as Record<string, unknown>;
   if (m.type !== 'kwikbus:checkout' || m.checkoutId !== expectedId) return null;
   if (m.kind === 'success') {
+    const { paymentId, signature } = m;
     if (
-      typeof m.paymentId !== 'string' ||
-      !/^pay_[A-Za-z0-9]{1,50}$/.test(m.paymentId) ||
-      typeof m.signature !== 'string' ||
-      !/^[a-f0-9]{64}$/i.test(m.signature)
+      typeof paymentId !== 'string' ||
+      !/^pay_[A-Za-z0-9]{1,50}$/.test(paymentId) ||
+      typeof signature !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(signature)
     )
       return null;
-    return {
-      kind: 'success' as const,
-      paymentId: m.paymentId,
-      signature: m.signature,
-    };
+    return { kind: 'success', paymentId, signature };
   }
   return m.kind === 'dismissed' ||
     m.kind === 'failed' ||

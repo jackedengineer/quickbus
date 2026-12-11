@@ -3,7 +3,9 @@ import type {
   ReservationReview,
 } from '@kwikbus/contracts';
 import { useEffect, useRef, useState } from 'react';
+import { type Problem, sendJson } from './api';
 import { Dialog } from './dialog';
+import { ErrorMessage } from './error-message';
 import { money } from './models';
 
 const deadline = new Intl.DateTimeFormat('en-IN', {
@@ -73,20 +75,12 @@ export function CancellationPanel({
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(`/api/v1/bookings/${booking.id}/cancel`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(15000),
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': pending.current.key,
-          'If-Match': `"${pending.current.version}"`,
-        },
-        body: JSON.stringify({ policyVersion: 1 }),
+      const response = await sendJson(`/api/v1/bookings/${booking.id}/cancel`, {
+        body: { policyVersion: 1 },
+        timeout: 15000,
+        ...pending.current,
       });
-      const result = (await response.json()) as {
-        detail?: string;
-        code?: string;
-      };
+      const result = (await response.json()) as Problem;
       if (!mounted.current) return;
       if (response.ok) {
         setOpen(false);
@@ -193,11 +187,7 @@ export function CancellationPanel({
                 )}
               </>
             )}
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
-            )}
+            <ErrorMessage message={error} />
             <div className="cancellation-actions">
               <button
                 type="button"

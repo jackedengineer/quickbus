@@ -1,6 +1,7 @@
 import type { Catalog } from '@kwikbus/contracts';
 import { useEffect, useRef, useState } from 'react';
 import { CityInput } from './city-input';
+import { ErrorMessage } from './error-message';
 import { Icon } from './icon';
 import { day } from './models';
 export type SearchValues = {
@@ -21,16 +22,16 @@ export function SearchForm({
   onSearch: (values: SearchValues) => void | Promise<void>;
 }) {
   const [values, setValues] = useState(initial);
-  const initialAdults = initial.adults;
   useEffect(() => {
     setValues((previous) =>
-      previous.adults === initialAdults
+      previous.adults === initial.adults
         ? previous
-        : { ...previous, adults: initialAdults },
+        : { ...previous, adults: initial.adults },
     );
-  }, [initialAdults]);
-  const [calendar, setCalendar] = useState(false);
-  const [passengers, setPassengers] = useState(false);
+  }, [initial.adults]);
+  const [open, setOpen] = useState<'calendar' | 'passengers' | null>(null);
+  const calendar = open === 'calendar',
+    passengers = open === 'passengers';
   const dateButton = useRef<HTMLButtonElement>(null);
   const partyButton = useRef<HTMLButtonElement>(null);
   const [month, setMonth] = useState(initial.date.slice(0, 7));
@@ -61,46 +62,40 @@ export function SearchForm({
       if (sequence === searchSequence.current) setSearching(false);
     }
   }
+  function checkRoute({ from, to }: SearchValues) {
+    setError(from === to ? 'Choose two different cities.' : '');
+    return from !== to;
+  }
   function update(next: SearchValues) {
     setValues(next);
-    if (next.from === next.to) {
-      setError('Choose two different cities.');
-      return;
-    }
-    setError('');
-    if (autoSearch) void requestSearch(next);
+    if (checkRoute(next) && autoSearch) void requestSearch(next);
   }
   const changeDay = (offset: number) => {
     const d = new Date(`${values.date}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() + offset);
     update({ ...values, date: d.toISOString().slice(0, 10) });
   };
-  const first = new Date(`${month}-01T12:00:00Z`),
-    days = new Date(
-      first.getUTCFullYear(),
-      first.getUTCMonth() + 1,
-      0,
-    ).getDate();
+  const first = new Date(`${month}-01T12:00:00Z`);
+  const [year, monthNumber] = month.split('-').map(Number);
+  const days = new Date(year, monthNumber, 0).getDate();
+  const changeMonth = (offset: number) => {
+    first.setUTCMonth(first.getUTCMonth() + offset);
+    setMonth(first.toISOString().slice(0, 7));
+  };
   const today = catalog.today;
   return (
     <form
       className={autoSearch ? 'search-form automatic' : 'search-form'}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && (calendar || passengers)) {
+        if (event.key === 'Escape' && open) {
           event.stopPropagation();
           (calendar ? dateButton : partyButton).current?.focus();
-          setCalendar(false);
-          setPassengers(false);
+          setOpen(null);
         }
       }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (values.from === values.to) {
-          setError('Choose two different cities.');
-          return;
-        }
-        setError('');
-        void requestSearch(values);
+        if (checkRoute(values)) void requestSearch(values);
       }}
     >
       <fieldset className="trip-type">
@@ -152,10 +147,7 @@ export function SearchForm({
               ref={dateButton}
               className="field-button"
               aria-expanded={calendar}
-              onClick={() => {
-                setCalendar(!calendar);
-                setPassengers(false);
-              }}
+              onClick={() => setOpen(calendar ? null : 'calendar')}
             >
               <Icon name="calendar" size={21} />
               {day(values.date)}
@@ -191,10 +183,7 @@ export function SearchForm({
                   className="icon-button previous"
                   aria-label="Previous month"
                   disabled={month <= today.slice(0, 7)}
-                  onClick={() => {
-                    first.setUTCMonth(first.getUTCMonth() - 1);
-                    setMonth(first.toISOString().slice(0, 7));
-                  }}
+                  onClick={() => changeMonth(-1)}
                 >
                   <Icon name="chevron" size={18} />
                 </button>
@@ -209,10 +198,7 @@ export function SearchForm({
                   className="icon-button"
                   aria-label="Next month"
                   disabled={month >= catalog.through.slice(0, 7)}
-                  onClick={() => {
-                    first.setUTCMonth(first.getUTCMonth() + 1);
-                    setMonth(first.toISOString().slice(0, 7));
-                  }}
+                  onClick={() => changeMonth(1)}
                 >
                   <Icon name="chevron" size={18} />
                 </button>
@@ -235,7 +221,7 @@ export function SearchForm({
                       disabled={date < today || date > catalog.through}
                       onClick={() => {
                         update({ ...values, date });
-                        setCalendar(false);
+                        setOpen(null);
                         dateButton.current?.focus();
                       }}
                     >
@@ -254,10 +240,7 @@ export function SearchForm({
             ref={partyButton}
             className="field-control field-button"
             aria-expanded={passengers}
-            onClick={() => {
-              setPassengers(!passengers);
-              setCalendar(false);
-            }}
+            onClick={() => setOpen(passengers ? null : 'passengers')}
           >
             {`${values.adults} ${values.adults === 1 ? 'Adult' : 'Adults'}`}
             <Icon name="chevron" size={18} style={{ rotate: '90deg' }} />
@@ -297,7 +280,7 @@ export function SearchForm({
                 type="button"
                 className="text-button"
                 onClick={() => {
-                  setPassengers(false);
+                  setOpen(null);
                   partyButton.current?.focus();
                 }}
               >
@@ -313,11 +296,7 @@ export function SearchForm({
       <span className="sr-only" role="status">
         {searching ? 'Searching journeys…' : ''}
       </span>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorMessage message={error} />
     </form>
   );
 }

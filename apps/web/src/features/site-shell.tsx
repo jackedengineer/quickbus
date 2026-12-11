@@ -21,6 +21,10 @@ export function SiteHeader({
   setAccountOpen: (value: boolean) => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const leaveMenu = (action: () => void) => () => {
+    action();
+    setMenu(false);
+  };
   return (
     <>
       <header className={compact ? 'site-header compact' : 'site-header'}>
@@ -41,32 +45,14 @@ export function SiteHeader({
             className={menu ? 'main-nav expanded' : 'main-nav'}
             aria-label="Main"
           >
-            <button
-              type="button"
-              onClick={() => {
-                onHome();
-                setMenu(false);
-              }}
-            >
+            <button type="button" onClick={leaveMenu(onHome)}>
               Plan Your Journey
               <Icon name="chevron" size={18} />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onBookings();
-                setMenu(false);
-              }}
-            >
+            <button type="button" onClick={leaveMenu(onBookings)}>
               My Bookings
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onHelp();
-                setMenu(false);
-              }}
-            >
+            <button type="button" onClick={leaveMenu(onHelp)}>
               Help
             </button>
           </nav>
@@ -110,9 +96,7 @@ export function SiteHeader({
               </>
             ) : (
               <SignIn
-                localMailbox={session.localMailbox}
-                googleEnabled={session.googleEnabled}
-                emailEnabled={session.emailEnabled}
+                session={session}
                 onSuccess={() => setAccountOpen(false)}
               />
             )}

@@ -86,14 +86,9 @@ export function CityInput({
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             setOpen(true);
+            const step = e.key === 'ArrowDown' ? 1 : -1;
             setActive((i) =>
-              Math.max(
-                0,
-                Math.min(
-                  matches.length - 1,
-                  i + (e.key === 'ArrowDown' ? 1 : -1),
-                ),
-              ),
+              Math.max(0, Math.min(matches.length - 1, i + step)),
             );
           } else if (e.key === 'Enter' && open) {
             e.preventDefault();
@@ -124,10 +119,7 @@ export function CityInput({
                 tabIndex={-1}
                 aria-selected={active === i}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  e.preventDefault();
-                  choose(city.name);
-                }}
+                onClick={() => choose(city.name)}
               >
                 <Icon name="pin" size={22} />
                 <span>

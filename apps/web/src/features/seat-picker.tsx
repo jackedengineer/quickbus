@@ -1,8 +1,12 @@
-import type { TripStop } from '@kwikbus/contracts';
+import type { Trip, TripStop } from '@kwikbus/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { type Problem, sendJson } from './api';
 import { Dialog } from './dialog';
 import { Icon } from './icon';
-import { money, type Seat, type Trip, time } from './models';
+import { money, type Seat, time } from './models';
+
+const journeyGone =
+  'This journey is no longer available. Please choose another journey.';
 export function SeatPicker({
   trip,
   adults,
@@ -34,7 +38,7 @@ export function SeatPicker({
   const [pickup, setPickup] = useState(initialPickup),
     [drop, setDrop] = useState(initialDrop);
   const latestLoad = useRef(0);
-  const pending = useRef<{ key: string; body: string } | null>(null);
+  const pending = useRef<{ key: string; body: unknown } | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const load = useCallback(
     async (clearMessage = true) => {
@@ -51,30 +55,19 @@ export function SeatPicker({
           setSeats([]);
           setSelected([]);
           setStops([]);
-          setMessage(
-            'This journey is no longer available. Please choose another journey.',
-          );
+          setMessage(journeyGone);
           return;
         }
         if (!response.ok || !detailsResponse.ok) throw new Error();
         const data = (await response.json()) as { seats: Seat[] };
         const details = (await detailsResponse.json()) as { stops: TripStop[] };
         if (sequence !== latestLoad.current) return;
+        const offered = (id: string, role: TripStop['role']) =>
+          details.stops.some((s) => s.id === id && s.role === role) ? id : '';
         setStops(details.stops);
-        setPickup((previous) =>
-          details.stops.some((s) => s.id === previous && s.role === 'PICKUP')
-            ? previous
-            : '',
-        );
-        setDrop((previous) =>
-          details.stops.some((s) => s.id === previous && s.role === 'DROP')
-            ? previous
-            : '',
-        );
-        if (data.seats.length === 0)
-          setMessage(
-            'This journey is no longer available. Please choose another journey.',
-          );
+        setPickup((previous) => offered(previous, 'PICKUP'));
+        setDrop((previous) => offered(previous, 'DROP'));
+        if (data.seats.length === 0) setMessage(journeyGone);
         setSeats(data.seats);
         setSelected((previous) =>
           [...new Set(previous)]
@@ -108,31 +101,20 @@ export function SeatPicker({
     }
     pending.current ??= {
       key: crypto.randomUUID(),
-      body: JSON.stringify({
+      body: {
         tripId: trip.id,
         seatLabels: selected,
         expectedTotalMinor: total,
         currency: 'INR',
         pickupStopId: pickup,
         dropStopId: drop,
-      }),
+      },
     };
     setBusy(true);
     setMessage('');
     try {
-      const response = await fetch('/api/v1/holds', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': pending.current.key,
-        },
-        body: pending.current.body,
-      });
-      const data = (await response.json()) as {
-        id?: string;
-        code?: string;
-        detail?: string;
-      };
+      const response = await sendJson('/api/v1/holds', pending.current);
+      const data = (await response.json()) as Problem & { id?: string };
       if (response.status === 201 && data.id) {
         onReserved(data.id);
         return;
@@ -184,24 +166,22 @@ export function SeatPicker({
         </p>
         {!loading && (
           <div className="stop-choices">
-            {(['PICKUP', 'DROP'] as const).map((role) => (
-              <label key={role}>
-                {role === 'PICKUP' ? 'Pickup point' : 'Drop point'}
+            {(['pickup', 'drop'] as const).map((field) => (
+              <label key={field}>
+                {field === 'pickup' ? 'Pickup point' : 'Drop point'}
                 <select
-                  name={role === 'PICKUP' ? 'pickupStopId' : 'dropStopId'}
-                  value={role === 'PICKUP' ? pickup : drop}
+                  name={`${field}StopId`}
+                  value={field === 'pickup' ? pickup : drop}
                   disabled={busy || uncertain}
                   onChange={(e) => {
                     pending.current = null;
-                    if (role === 'PICKUP') setPickup(e.target.value);
+                    if (field === 'pickup') setPickup(e.target.value);
                     else setDrop(e.target.value);
                   }}
                 >
-                  <option value="">
-                    Choose a {role === 'PICKUP' ? 'pickup' : 'drop'} point
-                  </option>
+                  <option value="">Choose a {field} point</option>
                   {stops
-                    .filter((s) => s.role === role)
+                    .filter((s) => s.role === field.toUpperCase())
                     .map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} · {time(s.scheduledAt)}
@@ -237,22 +217,17 @@ export function SeatPicker({
           role="group"
           aria-label="Seat selection view"
         >
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={seatView === 'map'}
-            onClick={() => setSeatView('map')}
-          >
-            Seat map
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={seatView === 'list'}
-            onClick={() => setSeatView('list')}
-          >
-            Seat list
-          </button>
+          {(['map', 'list'] as const).map((view) => (
+            <button
+              key={view}
+              type="button"
+              className="secondary"
+              aria-pressed={seatView === view}
+              onClick={() => setSeatView(view)}
+            >
+              {`Seat ${view}`}
+            </button>
+          ))}
         </div>
         {loading ? (
           <p role="status">Loading seats…</p>
@@ -273,50 +248,52 @@ export function SeatPicker({
               role="group"
               aria-label="Seats"
             >
-              {seats.map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  className={s.available ? 'seat' : 'seat unavailable-seat'}
-                  aria-label={
-                    seatView === 'map'
-                      ? `Seat ${s.label}, row ${Math.floor((s.position - 1) / 4) + 1}, ${s.position % 4 === 1 || s.position % 4 === 0 ? 'window' : 'aisle'}, ${money(s.fareMinor)}, ${s.available ? 'available' : 'unavailable'}`
-                      : undefined
-                  }
-                  aria-pressed={selected.includes(s.label)}
-                  disabled={
-                    !s.available ||
-                    busy ||
-                    uncertain ||
-                    (!selected.includes(s.label) && selected.length === adults)
-                  }
-                  onClick={() => {
-                    pending.current = null;
-                    setSelected(
-                      selected.includes(s.label)
-                        ? selected.filter((x) => x !== s.label)
-                        : [...selected, s.label],
-                    );
-                  }}
-                >
-                  <span className="seat-label">{s.label}</span>
-                  <span className="seat-description">
-                    Row {Math.floor((s.position - 1) / 4) + 1} ·{' '}
-                    {s.position % 4 === 1 || s.position % 4 === 0
-                      ? 'Window'
-                      : 'Aisle'}
-                    <br />
-                    {money(s.fareMinor)}
-                  </span>
-                  <small className="seat-status">
-                    {!s.available
-                      ? 'Unavailable'
-                      : selected.includes(s.label)
-                        ? 'Selected'
-                        : 'Available'}
-                  </small>
-                </button>
-              ))}
+              {seats.map((s) => {
+                const chosen = selected.includes(s.label);
+                const row = Math.floor((s.position - 1) / 4) + 1;
+                const side = s.position % 4 < 2 ? 'Window' : 'Aisle';
+                return (
+                  <button
+                    key={s.label}
+                    type="button"
+                    className={s.available ? 'seat' : 'seat unavailable-seat'}
+                    aria-label={
+                      seatView === 'map'
+                        ? `Seat ${s.label}, row ${row}, ${side.toLowerCase()}, ${money(s.fareMinor)}, ${s.available ? 'available' : 'unavailable'}`
+                        : undefined
+                    }
+                    aria-pressed={chosen}
+                    disabled={
+                      !s.available ||
+                      busy ||
+                      uncertain ||
+                      (!chosen && selected.length === adults)
+                    }
+                    onClick={() => {
+                      pending.current = null;
+                      setSelected(
+                        chosen
+                          ? selected.filter((label) => label !== s.label)
+                          : [...selected, s.label],
+                      );
+                    }}
+                  >
+                    <span className="seat-label">{s.label}</span>
+                    <span className="seat-description">
+                      Row {row} · {side}
+                      <br />
+                      {money(s.fareMinor)}
+                    </span>
+                    <small className="seat-status">
+                      {!s.available
+                        ? 'Unavailable'
+                        : chosen
+                          ? 'Selected'
+                          : 'Available'}
+                    </small>
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : (

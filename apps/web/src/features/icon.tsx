@@ -1,21 +1,6 @@
 import type { CSSProperties } from 'react';
 
-type Name =
-  | 'pin'
-  | 'calendar'
-  | 'user'
-  | 'chevron'
-  | 'swap'
-  | 'bus'
-  | 'shield'
-  | 'ticket'
-  | 'map'
-  | 'seat'
-  | 'close'
-  | 'check'
-  | 'clock'
-  | 'menu';
-const paths: Record<Name, string> = {
+const paths = {
   pin: 'M12 22s7-8 7-13A7 7 0 0 0 5 9c0 5 7 13 7 13Z M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   calendar:
     'M5 5h14a2 2 0 0 1 2 2v13H3V7a2 2 0 0 1 2-2ZM3 10h18M7 2v6M17 2v6M7 14h2M13 14h2M7 17h2',
@@ -37,7 +22,7 @@ export function Icon({
   size = 24,
   style,
 }: {
-  name: Name;
+  name: keyof typeof paths;
   size?: number;
   style?: CSSProperties;
 }) {

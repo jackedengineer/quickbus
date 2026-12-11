@@ -1,8 +1,11 @@
 import { useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { sendJson } from './api';
+import { ErrorMessage } from './error-message';
 import { Icon } from './icon';
 import { type Booking, money } from './models';
 import { useRemaining } from './remaining';
+import { refreshOnReturn } from './visibility';
 
 export function HoldCard({
   booking,
@@ -72,22 +75,11 @@ export function HoldCard({
               setBusy(true);
               setError('');
               try {
-                const response = await fetch(
+                const response = await sendJson(
                   `/api/v1/bookings/${booking.id}/release`,
-                  {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'Idempotency-Key': key.current,
-                    },
-                    body: '{}',
-                  },
+                  { body: {}, key: key.current },
                 );
-                if (response.status === 401) {
-                  onChange();
-                  return;
-                }
-                if (!response.ok) throw new Error();
+                if (!response.ok && response.status !== 401) throw new Error();
                 onChange();
               } catch {
                 setError('Could not confirm release. Retry safely.');
@@ -100,11 +92,7 @@ export function HoldCard({
           </button>
         </>
       )}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorMessage message={error} />
     </article>
   );
 }
@@ -144,16 +132,12 @@ export function MyBookings({
     }
   }, [router]);
   useEffect(() => {
-    if (signedIn) void load();
-    const refresh = () => {
-      if (signedIn && document.visibilityState === 'visible') void load();
-    };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    if (!signedIn) return;
+    void load();
+    const stopRefreshing = refreshOnReturn(load);
     return () => {
       latestRequest.current++;
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stopRefreshing();
     };
   }, [signedIn, load]);
   if (!signedIn)

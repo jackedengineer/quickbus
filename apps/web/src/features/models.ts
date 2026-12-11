@@ -1,31 +1,30 @@
+import type { ReservationReview } from '@kwikbus/contracts';
+
 export type Session = {
   localMailbox: boolean;
   googleEnabled: boolean;
   emailEnabled: boolean;
   user: { id: string; email: string; emailVerified: boolean } | null;
 };
-export type { Trip } from '@kwikbus/contracts';
 export type Seat = {
   label: string;
   position: number;
   fareMinor: number;
   available: boolean;
 };
-export type Booking = {
-  tripCancelled: boolean;
-  id: string;
-  tripId: string;
-  reference: string;
-  status: 'HELD' | 'PAYMENT_PENDING' | 'CONFIRMED' | 'EXPIRED' | 'CANCELLED';
-  expiresAt: string;
-  serverTime: string;
-  totalMinor: number;
-  currency: string;
-  seatLabels: string[];
-  origin?: string;
-  destination?: string;
-  departureAt?: string;
-};
+export type Booking = Pick<
+  ReservationReview,
+  | 'tripCancelled'
+  | 'id'
+  | 'reference'
+  | 'status'
+  | 'expiresAt'
+  | 'serverTime'
+  | 'totalMinor'
+  | 'seatLabels'
+  | 'origin'
+  | 'destination'
+>;
 // Fixed-locale formatters contain no customer state. Reuse them across the
 // timetable instead of loading ICU formatting data for every trip/render.
 const currencyFormatter = new Intl.NumberFormat('en-IN', {

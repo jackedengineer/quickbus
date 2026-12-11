@@ -1,45 +1,33 @@
 import { useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
+import { type Problem, sendJson } from './api';
+import type { Session } from './models';
 
 async function authRequest(path: string, body: Record<string, unknown>) {
-  const response = await fetch(`/api/auth/${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = (await response.json().catch(() => ({}))) as {
-    code?: string;
+  const response = await sendJson(`/api/auth/${path}`, { body });
+  const data = (await response.json().catch(() => ({}))) as Problem & {
     url?: string;
   };
-  if (!response.ok) {
-    if (data.code === 'OTP_SEND_LIMIT')
-      throw new Error(
-        'Too many codes were requested for this address. Use the latest code from your inbox, try again in about 15 minutes, or continue with Google.',
-      );
-    if (response.status === 429)
-      throw new Error('Too many attempts. Please wait a minute and try again.');
-    if (
-      ['INVALID_OTP', 'OTP_EXPIRED', 'TOO_MANY_ATTEMPTS'].includes(
-        data.code ?? '',
-      )
-    )
-      throw new Error(
-        'This code is incorrect or has expired. Check your latest email or request a new code.',
-      );
-    throw new Error('Sign-in is temporarily unavailable. Please try again.');
-  }
-  return data;
+  if (response.ok) return data;
+  const { code = '' } = data;
+  if (code === 'OTP_SEND_LIMIT')
+    throw new Error(
+      'Too many codes were requested for this address. Use the latest code from your inbox, try again in about 15 minutes, or continue with Google.',
+    );
+  if (response.status === 429)
+    throw new Error('Too many attempts. Please wait a minute and try again.');
+  if (['INVALID_OTP', 'OTP_EXPIRED', 'TOO_MANY_ATTEMPTS'].includes(code))
+    throw new Error(
+      'This code is incorrect or has expired. Check your latest email or request a new code.',
+    );
+  throw new Error('Sign-in is temporarily unavailable. Please try again.');
 }
 
 export function SignIn({
-  localMailbox,
-  googleEnabled,
-  emailEnabled,
+  session: { localMailbox, googleEnabled, emailEnabled },
   onSuccess,
 }: {
-  localMailbox: boolean;
-  googleEnabled: boolean;
-  emailEnabled: boolean;
+  session: Session;
   onSuccess: () => void;
 }) {
   const router = useRouter();
@@ -102,10 +90,8 @@ export function SignIn({
                   callbackURL: `${window.location.pathname}${window.location.search}`,
                   errorCallbackURL: `${window.location.pathname}${window.location.search}${window.location.search ? '&' : '?'}authError=true`,
                 });
-                if (!data.url)
-                  throw new Error('Google sign-in is unavailable.');
-                const url = new URL(data.url);
-                if (url.origin !== 'https://accounts.google.com')
+                const url = data.url ? new URL(data.url) : null;
+                if (url?.origin !== 'https://accounts.google.com')
                   throw new Error('Google sign-in is unavailable.');
                 window.location.assign(url.href);
               })
@@ -288,12 +274,7 @@ export function SignOut() {
           setBusy(true);
           setError('');
           try {
-            const response = await fetch('/api/auth/sign-out', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: '{}',
-            });
-            if (!response.ok) throw new Error();
+            await authRequest('sign-out', {});
             await router.invalidate();
             window.dispatchEvent(new Event('kwikbus:session'));
           } catch {

@@ -39,25 +39,18 @@ export function ReservationReviewForm({
     >
       <fieldset disabled={!active || busy || uncertain || conflict}>
         <legend>Journey stops</legend>
-        {(['PICKUP', 'DROP'] as const).map((role) => (
-          <label key={role}>
-            {role === 'PICKUP' ? 'Pickup point' : 'Drop point'}
+        {(['pickup', 'drop'] as const).map((field) => (
+          <label key={field}>
+            {field === 'pickup' ? 'Pickup point' : 'Drop point'}
             <select
-              name={role === 'PICKUP' ? 'pickupStopId' : 'dropStopId'}
+              name={`${field}StopId`}
               required
-              value={role === 'PICKUP' ? draft.pickup : draft.drop}
-              onChange={(e) =>
-                edit({
-                  ...draft,
-                  [role === 'PICKUP' ? 'pickup' : 'drop']: e.target.value,
-                })
-              }
+              value={draft[field]}
+              onChange={(e) => edit({ ...draft, [field]: e.target.value })}
             >
-              <option value="">
-                Choose a {role === 'PICKUP' ? 'pickup' : 'drop'} point
-              </option>
+              <option value="">Choose a {field} point</option>
               {booking.stops
-                .filter((s) => s.role === role)
+                .filter((s) => s.role === field.toUpperCase())
                 .map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} · {time(s.scheduledAt)}

@@ -51,26 +51,20 @@ export function BookingTicket({ booking }: { booking: ReservationReview }) {
           : 'Test booking confirmed. This is a portfolio demonstration, not a travel ticket.'}
       </p>
       <div className="ticket-stops">
-        {(['PICKUP', 'DROP'] as const).map((role) => {
-          const stop = booking.stops.find(
-            (s) =>
-              s.id ===
-              (role === 'PICKUP' ? booking.pickupStopId : booking.dropStopId),
-          );
+        {(
+          [
+            ['Boarding', booking.pickupStopId, booking.departureAt],
+            ['Drop-off', booking.dropStopId, booking.arrivalAt],
+          ] as const
+        ).map(([heading, stopId, timetabledAt]) => {
+          const stop = booking.stops.find((s) => s.id === stopId);
           return (
-            <div key={role}>
-              <h3>{role === 'PICKUP' ? 'Boarding' : 'Drop-off'}</h3>
+            <div key={heading}>
+              <h3>{heading}</h3>
               <p>
                 <strong>{stop?.name ?? 'Location not recorded'}</strong>
                 <br />
-                {fullDate.format(
-                  new Date(
-                    stop?.scheduledAt ??
-                      (role === 'PICKUP'
-                        ? booking.departureAt
-                        : booking.arrivalAt),
-                  ),
-                )}{' '}
+                {fullDate.format(new Date(stop?.scheduledAt ?? timetabledAt))}{' '}
                 IST
               </p>
               {stop && <p>{stop.address}</p>}

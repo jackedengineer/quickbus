@@ -1,5 +1,6 @@
 import type { SearchPage } from '@kwikbus/contracts';
 import { Link } from '@tanstack/react-router';
+import { ErrorMessage } from './error-message';
 import { Icon } from './icon';
 import { dateInIndia, day, money, time } from './models';
 import type { SearchValues } from './search';
@@ -24,7 +25,7 @@ export function TripResults({
   search: SearchValues;
   onDay: (date: string) => void;
 }) {
-  const matches = page.trips;
+  const { trips, nextCursor } = page;
   return (
     <section className="results-content" aria-label="Search results">
       <div className="date-switcher">
@@ -60,16 +61,12 @@ export function TripResults({
       </div>
       <div className="results-tools">
         <h1>
-          {`${matches.length} ${matches.length === 1 ? 'journey' : 'journeys'} on this page`}
+          {`${trips.length} ${trips.length === 1 ? 'journey' : 'journeys'} on this page`}
         </h1>
       </div>
-      {page.detail && (
-        <p className="error" role="alert">
-          {page.detail}
-        </p>
-      )}
-      {matches.length ? (
-        matches.map((trip) => {
+      <ErrorMessage message={page.detail} />
+      {trips.length ? (
+        trips.map((trip) => {
           const duration = Math.round(
             (Date.parse(trip.arrivalAt) - Date.parse(trip.departureAt)) / 60000,
           );
@@ -148,14 +145,14 @@ export function TripResults({
           </p>
         </div>
       )}
-      {(page.nextCursor || hasCursor) && (
+      {(nextCursor || hasCursor) && (
         <nav className="results-pagination" aria-label="Search pages">
           {hasCursor && (
             <button className="text-button" onClick={onFirst} type="button">
               First page
             </button>
           )}
-          {page.nextCursor && (
+          {nextCursor && (
             <button className="continue-button" onClick={onNext} type="button">
               Next page
             </button>

@@ -1,13 +1,16 @@
 import type { ReservationReview } from '@kwikbus/contracts';
 import { useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { type Change, type Problem, sendJson } from './api';
 import { BookingTicket } from './booking-ticket';
 import { CancellationPanel } from './cancellation-panel';
+import { ErrorMessage } from './error-message';
 import { dateInIndia, day, time } from './models';
 import { PaymentPanel } from './payment-panel';
 import { useRemaining } from './remaining';
 import { HoldCard } from './reservations';
 import { type Draft, ReservationReviewForm } from './review-form';
+import { refreshOnReturn, whenVisible } from './visibility';
 
 export function ReservationReviewScreen({
   id,
@@ -28,9 +31,7 @@ export function ReservationReviewScreen({
     latest = useRef(0),
     dirty = useRef(false),
     version = useRef(0);
-  const pending = useRef<{ key: string; body: string; version: number } | null>(
-    null,
-  );
+  const pending = useRef<(Change & { key: string }) | null>(null);
   const [booking, setBooking] = useState<ReservationReview | null>(null),
     [draft, setDraft] = useState<Draft | null>(null);
   const [loading, setLoading] = useState(true),
@@ -64,15 +65,9 @@ export function ReservationReviewScreen({
               'Details changed in another tab. Your draft is still here. Reload saved details before editing.',
             );
           }
+          const { status, expiresAt, serverTime } = next;
           setBooking((previous) =>
-            previous
-              ? {
-                  ...previous,
-                  status: next.status,
-                  expiresAt: next.expiresAt,
-                  serverTime: next.serverTime,
-                }
-              : next,
+            previous ? { ...previous, status, expiresAt, serverTime } : next,
           );
         } else {
           setBooking(next);
@@ -102,21 +97,14 @@ export function ReservationReviewScreen({
     [id, router],
   );
   useEffect(() => {
-    if (signedIn) void load();
-    const refresh = () => {
-      if (
-        signedIn &&
-        !pending.current &&
-        document.visibilityState === 'visible'
-      )
-        void load();
-    };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    if (!signedIn) return;
+    void load();
+    const stopRefreshing = refreshOnReturn(() => {
+      if (!pending.current) void load();
+    });
     return () => {
       latest.current++;
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stopRefreshing();
     };
   }, [signedIn, load]);
   useEffect(() => {
@@ -128,9 +116,7 @@ export function ReservationReviewScreen({
       )
     )
       return;
-    const refresh = setInterval(() => {
-      if (document.visibilityState === 'visible') void load();
-    }, 15000);
+    const refresh = setInterval(whenVisible(load), 15000);
     return () => clearInterval(refresh);
   }, [
     booking?.confirmationEmail,
@@ -180,31 +166,23 @@ export function ReservationReviewScreen({
     pending.current ??= {
       key: crypto.randomUUID(),
       version: booking.version,
-      body: JSON.stringify({
+      body: {
         pickupStopId: draft.pickup,
         dropStopId: draft.drop,
         passengers,
         contactPhone: phone || null,
-      }),
+      },
     };
     setBusy(true);
     setError('');
     setNotice('');
     latest.current++;
     try {
-      const response = await fetch(`/api/v1/bookings/${id}/details`, {
+      const response = await sendJson(`/api/v1/bookings/${id}/details`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': pending.current.key,
-          'If-Match': `"${pending.current.version}"`,
-        },
-        body: pending.current.body,
+        ...pending.current,
       });
-      const result = (await response.json()) as {
-        detail?: string;
-        code?: string;
-      };
+      const result = (await response.json()) as Problem;
       if (response.ok) {
         dirty.current = false;
         pending.current = null;
@@ -263,11 +241,7 @@ export function ReservationReviewScreen({
         </button>
       </div>
       {loading && !booking && <p role="status">Loading reservation…</p>}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorMessage message={error} />
       {notice && (
         <p className="review-notice" role="status">
           {notice}
@@ -278,10 +252,8 @@ export function ReservationReviewScreen({
           {booking.wasConfirmed ? (
             <BookingTicket booking={booking} />
           ) : (
-            <HoldCard booking={booking} onChange={() => void load(true)} />
-          )}
-          {!booking.wasConfirmed && (
             <>
+              <HoldCard booking={booking} onChange={() => void load(true)} />
               <p className="muted">
                 {booking.operatorName} · {booking.vehicleLabel} ·{' '}
                 {day(dateInIndia(booking.departureAt))}{' '}
@@ -312,7 +284,7 @@ export function ReservationReviewScreen({
               <ReservationReviewForm
                 booking={booking}
                 draft={draft}
-                active={Boolean(active)}
+                active={active}
                 busy={busy}
                 uncertain={uncertain}
                 conflict={conflict}
