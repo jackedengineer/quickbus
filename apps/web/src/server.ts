@@ -37,25 +37,23 @@ const web = createServerEntry({
       context: { ...options?.context, nonce },
     });
     const secured = new Response(response.body, response);
-    secured.headers.set('Cache-Control', 'private, no-store');
+    const { headers } = secured;
+    headers.set('Cache-Control', 'private, no-store');
     if (url.searchParams.get('_kwikbus_domain') === '20261026') {
       // Evict this origin's old redirects, leaving cookies and app storage intact.
-      secured.headers.set('Clear-Site-Data', '"cache"');
+      headers.set('Clear-Site-Data', '"cache"');
     }
-    secured.headers.set('X-Content-Type-Options', 'nosniff');
-    secured.headers.set('Referrer-Policy', 'no-referrer');
-    secured.headers.set(
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Referrer-Policy', 'no-referrer');
+    headers.set(
       'Permissions-Policy',
       'camera=(), microphone=(), geolocation=()',
     );
-    if (new URL(request.url).protocol === 'https:') {
+    if (url.protocol === 'https:') {
       const checkoutDocument = url.pathname === '/checkout';
-      secured.headers.set('Strict-Transport-Security', 'max-age=31536000');
-      secured.headers.set(
-        'X-Frame-Options',
-        checkoutDocument ? 'SAMEORIGIN' : 'DENY',
-      );
-      secured.headers.set(
+      headers.set('Strict-Transport-Security', 'max-age=31536000');
+      headers.set('X-Frame-Options', checkoutDocument ? 'SAMEORIGIN' : 'DENY');
+      headers.set(
         'Content-Security-Policy',
         [
           "default-src 'self'",
@@ -70,9 +68,7 @@ const web = createServerEntry({
           // Checkout posts into its initially blank iframe, which inherits this
           // policy. frame-src alone does not permit that form navigation.
           "form-action 'self' https://api.razorpay.com",
-          checkoutDocument
-            ? "frame-ancestors 'self'"
-            : "frame-ancestors 'none'",
+          `frame-ancestors ${checkoutDocument ? "'self'" : "'none'"}`,
           'upgrade-insecure-requests',
         ].join('; '),
       );
