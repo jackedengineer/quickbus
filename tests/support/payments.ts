@@ -7,7 +7,9 @@ import {
   createCustomers,
   createTrip,
   fixtureClient,
+  holdInput,
 } from './fixtures';
+import { providerConfig, providerId } from './provider';
 
 export async function paymentFixture() {
   const owner = await fixtureClient(),
@@ -17,39 +19,29 @@ export async function paymentFixture() {
     process.env.DATABASE_URL ?? '',
     process.env.CI_DATABASE_PROXY,
   );
-  const held = await holdSeats(runtime.db, users[0].id, randomUUID(), {
-    tripId: trip,
-    seatLabels: ['1A'],
-    expectedTotalMinor: 74900,
-    currency: 'INR',
-  });
+  const held = await holdSeats(
+    runtime.db,
+    users[0].id,
+    randomUUID(),
+    holdInput(trip),
+  );
   if (held.status !== 201) throw new Error('Payment fixture hold failed');
   const booking = String(held.body.id),
     intent = randomUUID(),
     checkout = randomUUID();
-  const orderId = `order_${randomUUID().replaceAll('-', '')}`;
-  const keyId = 'rzp_test_fixture';
-  await owner.query(
-    "UPDATE bookings SET status='PAYMENT_PENDING' WHERE id=$1",
-    [booking],
-  );
-  await owner.query(
-    'INSERT INTO payment_intents(id,booking_id,amount,key_id) VALUES($1,$2,74900,$3)',
-    [intent, booking, keyId],
-  );
-  await owner.query(
-    "INSERT INTO checkout_attempts(id,intent_id,number,state,order_id) VALUES($1,$2,1,'READY',$3)",
-    [checkout, intent, orderId],
-  );
+  const keyId = providerConfig.RAZORPAY_KEY_ID;
   const payment: ProviderPayment = {
-    id: `pay_${randomUUID().replaceAll('-', '')}`,
-    order_id: orderId,
+    id: providerId('pay'),
+    order_id: providerId('order'),
     amount: 74900,
     currency: 'INR',
     status: 'captured',
     captured: true,
     amount_refunded: 0,
   };
+  await owner.run`UPDATE bookings SET status='PAYMENT_PENDING' WHERE id=${booking}`;
+  await owner.run`INSERT INTO payment_intents(id,booking_id,amount,key_id) VALUES(${intent},${booking},74900,${keyId})`;
+  await owner.run`INSERT INTO checkout_attempts(id,intent_id,number,state,order_id) VALUES(${checkout},${intent},1,'READY',${payment.order_id})`;
   return {
     owner,
     users,
@@ -61,25 +53,15 @@ export async function paymentFixture() {
     payment,
     keyId,
     async close() {
-      await owner.query(
-        'DELETE FROM payment_jobs WHERE resource_id IN(SELECT id FROM checkout_attempts WHERE intent_id=$1) OR resource_id IN(SELECT r.id FROM payment_refunds r JOIN provider_payments p ON p.id=r.payment_id WHERE p.intent_id=$1)',
-        [intent],
-      );
-      await owner.query(
-        'DELETE FROM payment_cases WHERE checkout_id IN(SELECT id FROM checkout_attempts WHERE intent_id=$1)',
-        [intent],
-      );
-      await owner.query(
-        'DELETE FROM payment_refunds WHERE payment_id IN(SELECT id FROM provider_payments WHERE intent_id=$1)',
-        [intent],
-      );
-      await owner.query('DELETE FROM provider_payments WHERE intent_id=$1', [
-        intent,
-      ]);
-      await owner.query('DELETE FROM checkout_attempts WHERE intent_id=$1', [
-        intent,
-      ]);
-      await owner.query('DELETE FROM payment_intents WHERE id=$1', [intent]);
+      // A test that failed inside its own transaction must not block cleanup.
+      await owner.query('ROLLBACK');
+      await owner.run`DELETE FROM payment_jobs WHERE resource_id IN(SELECT id FROM checkout_attempts WHERE intent_id=${intent})
+        OR resource_id IN(SELECT r.id FROM payment_refunds r JOIN provider_payments p ON p.id=r.payment_id WHERE p.intent_id=${intent})`;
+      await owner.run`DELETE FROM payment_cases WHERE checkout_id IN(SELECT id FROM checkout_attempts WHERE intent_id=${intent})`;
+      await owner.run`DELETE FROM payment_refunds WHERE payment_id IN(SELECT id FROM provider_payments WHERE intent_id=${intent})`;
+      await owner.run`DELETE FROM provider_payments WHERE intent_id=${intent}`;
+      await owner.run`DELETE FROM checkout_attempts WHERE intent_id=${intent}`;
+      await owner.run`DELETE FROM payment_intents WHERE id=${intent}`;
       await cleanupFixtures(
         owner,
         [trip],

@@ -1,32 +1,16 @@
 import { expect, test } from 'vitest';
-import { applyPaymentObservation } from '../../packages/backend/src/payment-state';
 import { reservationReview } from '../../packages/backend/src/reservation-details';
-import { paymentFixture } from '../support/payments';
+import { paymentScenario } from '../support/scenario';
 
 test('confirmation history is server-derived and private to the booking owner', async () => {
-  const f = await paymentFixture();
-  try {
-    expect(
-      (await reservationReview(f.runtime.db, f.users[0].id, f.booking))
-        ?.wasConfirmed,
-    ).toBe(false);
-    await f.runtime.db.transaction((tx) =>
-      applyPaymentObservation(tx, f.checkout, f.payment, f.keyId),
-    );
-    const review = await reservationReview(
-      f.runtime.db,
-      f.users[0].id,
-      f.booking,
-    );
-    expect(review?.status).toBe('CONFIRMED');
-    expect(review?.wasConfirmed).toBe(true);
-    expect(
-      await reservationReview(f.runtime.db, f.users[1].id, f.booking),
-    ).toBeNull();
-    expect(
-      await reservationReview(f.runtime.db, f.users[0].id, crypto.randomUUID()),
-    ).toBeNull();
-  } finally {
-    await f.close();
-  }
+  const f = await paymentScenario();
+  const review = (user = f.customer, booking = f.booking) =>
+    reservationReview(f.db, user, booking);
+  expect((await review())?.wasConfirmed).toBe(false);
+  await f.observe(f.payment);
+  const confirmed = await review();
+  expect(confirmed?.status).toBe('CONFIRMED');
+  expect(confirmed?.wasConfirmed).toBe(true);
+  expect(await review(f.stranger)).toBeNull();
+  expect(await review(f.customer, crypto.randomUUID())).toBeNull();
 });

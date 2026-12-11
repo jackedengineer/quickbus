@@ -5,10 +5,11 @@ import {
 } from '../../packages/backend/src/otp-budget';
 import type { Database } from '../../packages/db/src/client';
 
+const secret = 's'.repeat(32);
 function fakeDatabase(counts: number[]) {
-  const queries: unknown[] = [];
+  const queries: { queryChunks: unknown[] }[] = [];
   const db = {
-    execute: async (query: unknown) => {
+    execute: async (query: { queryChunks: unknown[] }) => {
       queries.push(query);
       return { rows: [{ count: counts.shift() }] };
     },
@@ -22,33 +23,27 @@ test('an address may receive its budget of codes and no more', async () => {
     OTP_SENDS_PER_ADDRESS,
     OTP_SENDS_PER_ADDRESS + 1,
   ]);
-  const secret = 's'.repeat(32);
   expect(await consumeOtpSend(db, secret, 'rider@example.com')).toBe(true);
   expect(await consumeOtpSend(db, secret, 'rider@example.com')).toBe(true);
   expect(await consumeOtpSend(db, secret, 'rider@example.com')).toBe(false);
 });
 
 test('the stored key is a keyed hash that ignores case and never contains the address', async () => {
-  // Interpolated values appear in the query's chunks as bare primitives.
-  const params: unknown[][] = [];
-  const db = {
-    execute: async (query: { queryChunks: unknown[] }) => {
-      params.push(
-        query.queryChunks.filter(
-          (c) => typeof c === 'string' || typeof c === 'number',
-        ),
-      );
-      return { rows: [{ count: 1 }] };
-    },
-  } as unknown as Database;
-  const secret = 's'.repeat(32);
+  const { db, queries } = fakeDatabase([1, 1, 1]);
   await consumeOtpSend(db, secret, 'Rider@Example.com ');
   await consumeOtpSend(db, secret, 'rider@example.com');
   await consumeOtpSend(db, 'x'.repeat(32), 'rider@example.com');
-  const keyOf = (p: unknown[]) =>
-    p.find((v) => typeof v === 'string' && v.startsWith('otp-address:'));
-  expect(keyOf(params[0])).toMatch(/^otp-address:[0-9a-f]{64}$/);
-  expect(keyOf(params[0])).toBe(keyOf(params[1]));
-  expect(keyOf(params[2])).not.toBe(keyOf(params[0]));
+  // Interpolated values appear in the query's chunks as bare primitives.
+  const params = queries.map((query) =>
+    query.queryChunks.filter(
+      (c) => typeof c === 'string' || typeof c === 'number',
+    ),
+  );
+  const [key, sameAddress, otherSecret] = params.map((values) =>
+    values.find((v) => typeof v === 'string' && v.startsWith('otp-address:')),
+  );
+  expect(key).toMatch(/^otp-address:[0-9a-f]{64}$/);
+  expect(key).toBe(sameAddress);
+  expect(otherSecret).not.toBe(key);
   expect(JSON.stringify(params)).not.toContain('example.com');
 });

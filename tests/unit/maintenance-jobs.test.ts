@@ -3,13 +3,10 @@ import { runMaintenanceJobs } from '../../packages/backend/src/maintenance';
 import type { Database } from '../../packages/db/src/client';
 
 type Query = { queryChunks: unknown[] };
+// SQL text arrives as chunks holding strings; bound values arrive bare.
 const text = (query: Query) =>
   query.queryChunks
-    .map((chunk) =>
-      Array.isArray((chunk as { value?: unknown }).value)
-        ? (chunk as { value: string[] }).value.join('')
-        : '',
-    )
+    .flatMap((chunk) => (chunk as { value?: string[] }).value ?? [])
     .join('');
 
 // Records which jobs reached their success heartbeat. `failing` names SQL that
@@ -22,11 +19,9 @@ function fakeDatabase(failing: string | null) {
       const statement = text(query);
       if (failing && statement.includes(failing))
         throw new Error('synthetic failure');
-      const name = query.queryChunks.find(
-        (c) =>
-          typeof c === 'string' &&
-          ['expiry', 'inventory', 'payments', 'notifications'].includes(c),
-      ) as string | undefined;
+      const name = (query.queryChunks as string[]).find((c) =>
+        ['expiry', 'inventory', 'payments', 'notifications'].includes(c),
+      );
       if (name && statement.includes('last_succeeded_at='))
         succeeded.push(name);
       if (name && statement.includes('last_failed_at=')) failed.push(name);

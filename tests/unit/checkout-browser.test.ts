@@ -4,45 +4,32 @@ import { checkoutMessage } from '../../apps/web/src/features/razorpay-checkout';
 const id = 'active-checkout';
 const signature = 'a'.repeat(64);
 test('only the active attempt and well-formed provider hints cross the document boundary', () => {
-  expect(
-    checkoutMessage(
-      {
-        type: 'kwikbus:checkout',
-        checkoutId: id,
-        kind: 'success',
-        paymentId: 'pay_test123',
-        signature,
-      },
-      id,
-    ),
-  ).toEqual({ kind: 'success', paymentId: 'pay_test123', signature });
+  const dismissed = {
+    type: 'kwikbus:checkout',
+    checkoutId: id,
+    kind: 'dismissed',
+  };
+  const success = {
+    ...dismissed,
+    kind: 'success',
+    paymentId: 'pay_test123',
+    signature,
+  };
+  expect(checkoutMessage(success, id)).toEqual({
+    kind: 'success',
+    paymentId: 'pay_test123',
+    signature,
+  });
   for (const data of [
     null,
     'success',
-    { type: 'other', checkoutId: id, kind: 'dismissed' },
-    {
-      type: 'kwikbus:checkout',
-      checkoutId: 'old-checkout',
-      kind: 'success',
-      paymentId: 'pay_test123',
-      signature,
-    },
-    { type: 'kwikbus:checkout', checkoutId: id, kind: 'CONFIRMED' },
-    {
-      type: 'kwikbus:checkout',
-      checkoutId: id,
-      kind: 'success',
-      paymentId: 'pay_test123',
-      signature: 'forged',
-    },
+    { ...dismissed, type: 'other' },
+    { ...success, checkoutId: 'old-checkout' },
+    { ...dismissed, kind: 'CONFIRMED' },
+    { ...success, signature: 'forged' },
   ])
     expect(checkoutMessage(data, id)).toBeNull();
-  expect(
-    checkoutMessage(
-      { type: 'kwikbus:checkout', checkoutId: id, kind: 'dismissed' },
-      id,
-    ),
-  ).toEqual({ kind: 'dismissed' });
+  expect(checkoutMessage(dismissed, id)).toEqual({ kind: 'dismissed' });
 });
 let script: {
   onload?: () => void;
@@ -50,7 +37,8 @@ let script: {
   remove: ReturnType<typeof vi.fn>;
 };
 let append: ReturnType<typeof vi.fn>;
-beforeEach(() => {
+let checkoutSdk: () => Promise<unknown>;
+beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers();
   script = { remove: vi.fn() };
@@ -60,46 +48,37 @@ beforeEach(() => {
     createElement: () => script,
     head: { appendChild: append },
   });
+  // A fresh module each time: it remembers the script it has requested.
+  ({ checkoutSdk } = await import(
+    '../../apps/web/src/features/razorpay-checkout'
+  ));
 });
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+const loadFailure = () =>
+  expect(checkoutSdk()).rejects.toThrow('Checkout could not load');
 
 test('a missing SDK load settles within fifteen seconds and a retry gets a fresh script', async () => {
-  const { checkoutSdk } = await import(
-    '../../apps/web/src/features/razorpay-checkout'
-  );
-  const first = expect(checkoutSdk()).rejects.toThrow(
-    'Checkout could not load',
-  );
+  const first = loadFailure();
   await vi.advanceTimersByTimeAsync(15000);
   await first;
   expect(script.remove).toHaveBeenCalledOnce();
-  const retry = expect(checkoutSdk()).rejects.toThrow(
-    'Checkout could not load',
-  );
+  const retry = loadFailure();
   expect(append).toHaveBeenCalledTimes(2);
   script.onerror?.();
   await retry;
 });
 
 test('an onload without the provider constructor is a recoverable failure', async () => {
-  const { checkoutSdk } = await import(
-    '../../apps/web/src/features/razorpay-checkout'
-  );
-  const pending = expect(checkoutSdk()).rejects.toThrow(
-    'Checkout could not load',
-  );
+  const pending = loadFailure();
   script.onload?.();
   await pending;
   expect(script.remove).toHaveBeenCalledOnce();
 });
 
 test('concurrent SDK requests share one script and loading success cancels the watchdog', async () => {
-  const { checkoutSdk } = await import(
-    '../../apps/web/src/features/razorpay-checkout'
-  );
   const first = checkoutSdk(),
     second = checkoutSdk();
   class Sdk {

@@ -1,37 +1,26 @@
 import { expect, test } from 'vitest';
 import { healthAccessAllowed } from '../../packages/backend/src/health-access';
 
-const production = {
-  DEPLOYMENT_ENV: 'production',
-  HEALTH_TOKEN: 'a'.repeat(32),
-};
-
 test('production health reports require the exact bearer token', () => {
-  expect(healthAccessAllowed(production, `Bearer ${'a'.repeat(32)}`)).toBe(
-    true,
-  );
-  expect(healthAccessAllowed(production, undefined)).toBe(false);
-  expect(healthAccessAllowed(production, '')).toBe(false);
-  expect(healthAccessAllowed(production, `Bearer ${'b'.repeat(32)}`)).toBe(
-    false,
-  );
-  expect(healthAccessAllowed(production, `Bearer ${'a'.repeat(31)}`)).toBe(
-    false,
-  );
-  expect(healthAccessAllowed(production, 'a'.repeat(32))).toBe(false);
-  expect(healthAccessAllowed(production, `Basic ${'a'.repeat(32)}`)).toBe(
-    false,
-  );
+  const token = 'a'.repeat(32);
+  const allowed = (authorization?: string) =>
+    healthAccessAllowed(
+      { DEPLOYMENT_ENV: 'production', HEALTH_TOKEN: token },
+      authorization,
+    );
+  expect(allowed(`Bearer ${token}`)).toBe(true);
+  expect(allowed(undefined)).toBe(false);
+  expect(allowed('')).toBe(false);
+  expect(allowed(`Bearer ${'b'.repeat(32)}`)).toBe(false);
+  expect(allowed(`Bearer ${'a'.repeat(31)}`)).toBe(false);
+  expect(allowed(token)).toBe(false);
+  expect(allowed(`Basic ${token}`)).toBe(false);
 });
 
 test('production fails closed without a configured token; other environments stay open', () => {
-  expect(
-    healthAccessAllowed({ DEPLOYMENT_ENV: 'production' }, 'Bearer anything'),
-  ).toBe(false);
-  expect(healthAccessAllowed({ DEPLOYMENT_ENV: 'local' }, undefined)).toBe(
-    true,
-  );
-  expect(
-    healthAccessAllowed({ DEPLOYMENT_ENV: 'development' }, undefined),
-  ).toBe(true);
+  const allowed = (DEPLOYMENT_ENV: string, authorization?: string) =>
+    healthAccessAllowed({ DEPLOYMENT_ENV }, authorization);
+  expect(allowed('production', 'Bearer anything')).toBe(false);
+  expect(allowed('local')).toBe(true);
+  expect(allowed('development')).toBe(true);
 });

@@ -22,9 +22,10 @@ function memoryStore() {
   };
   return { store, values };
 }
-const database = (due: number | null | Error) =>
+const database = (due: number | null | Error, whileReading = async () => {}) =>
   ({
     execute: async () => {
+      await whileReading();
       if (due instanceof Error) throw due;
       return { rows: [{ due }] };
     },
@@ -63,14 +64,9 @@ test('a request that may create work opens the gate, and a pass closes it', asyn
 
 test('a marker written after the pass clears it survives to trigger another pass', async () => {
   const { store } = memoryStore();
-  const db = {
-    execute: async () => {
-      // A producer commits and marks while the pass is reading due work.
-      await markWorkPending(store, now + 30_000);
-      return { rows: [{ due: null }] };
-    },
-  } as unknown as Database;
-  await scheduleNextRun(store, db, now);
+  // A producer commits and marks while the pass is reading due work.
+  const marked = database(null, () => markWorkPending(store, now + 30_000));
+  await scheduleNextRun(store, marked, now);
   expect(await maintenanceDue(store, now + 60_000)).toBe(true);
 });
 

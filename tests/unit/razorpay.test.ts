@@ -1,15 +1,13 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
   ProviderUnavailable,
   razorpay,
   verifySignature,
 } from '../../packages/backend/src/razorpay';
+import { listOf, providerConfig, sign } from '../support/provider';
 
-const config = {
-  RAZORPAY_KEY_ID: 'rzp_test_fixture',
-  RAZORPAY_KEY_SECRET: 'synthetic-provider-secret',
-};
+const api = razorpay(providerConfig);
 const receipt = randomUUID();
 const order = {
   id: 'order_fixture',
@@ -22,88 +20,61 @@ const order = {
   attempts: 0,
   notes: {},
 };
-afterEach(() => vi.unstubAllGlobals());
+const createOrder = () => api.createOrder(receipt, 74900);
+const mockFetch = () => vi.spyOn(globalThis, 'fetch');
+afterEach(() => vi.restoreAllMocks());
 
 test('rejects live credentials and forged, malformed or mutated signatures', () => {
   expect(() =>
-    razorpay({ ...config, RAZORPAY_KEY_ID: 'rzp_live_fixture' }),
+    razorpay({ ...providerConfig, RAZORPAY_KEY_ID: 'rzp_live_fixture' }),
   ).toThrow();
-  const raw = '{"event":"payment.captured"}';
-  const signature = createHmac('sha256', config.RAZORPAY_KEY_SECRET)
-    .update(raw)
-    .digest('hex');
-  expect(verifySignature(config.RAZORPAY_KEY_SECRET, raw, signature)).toBe(
-    true,
-  );
-  expect(
-    verifySignature(config.RAZORPAY_KEY_SECRET, `${raw} `, signature),
-  ).toBe(false);
-  expect(verifySignature(config.RAZORPAY_KEY_SECRET, raw, '00')).toBe(false);
+  const secret = providerConfig.RAZORPAY_KEY_SECRET,
+    raw = '{"event":"payment.captured"}',
+    signature = sign(secret, raw);
+  expect(verifySignature(secret, raw, signature)).toBe(true);
+  expect(verifySignature(secret, `${raw} `, signature)).toBe(false);
+  expect(verifySignature(secret, raw, '00')).toBe(false);
 });
 
 test('a lost create response is ambiguous and never automatically retried', async () => {
-  const fetcher = vi.fn().mockRejectedValue(new Error('socket failed'));
-  vi.stubGlobal('fetch', fetcher);
-  await expect(
-    razorpay(config).createOrder(receipt, 74900),
-  ).rejects.toBeInstanceOf(ProviderUnavailable);
+  const fetcher = mockFetch().mockRejectedValue(new Error('socket failed'));
+  await expect(createOrder()).rejects.toBeInstanceOf(ProviderUnavailable);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 test('a null receipt is a valid order, and only a readable mismatch reports the shape phase', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ ...order, receipt: null }))
-      .mockResolvedValueOnce(Response.json({ id: 'order_bad' }))
-      .mockResolvedValueOnce(new Response('not json')),
-  );
-  await expect(razorpay(config).order('order_fixture')).resolves.toMatchObject({
-    receipt: null,
-  });
-  await expect(razorpay(config).order('order_fixture')).rejects.toMatchObject({
-    phase: 'shape',
-  });
-  await expect(razorpay(config).order('order_fixture')).rejects.toMatchObject({
-    phase: 'parse',
-  });
+  mockFetch()
+    .mockResolvedValueOnce(Response.json({ ...order, receipt: null }))
+    .mockResolvedValueOnce(Response.json({ id: 'order_bad' }))
+    .mockResolvedValueOnce(new Response('not json'));
+  const read = () => api.order('order_fixture');
+  await expect(read()).resolves.toMatchObject({ receipt: null });
+  await expect(read()).rejects.toMatchObject({ phase: 'shape' });
+  await expect(read()).rejects.toMatchObject({ phase: 'parse' });
 });
 
 test('Workers-compatible manual redirects never forward provider credentials', async () => {
-  const fetcher = vi.fn().mockResolvedValue(
+  const fetcher = mockFetch().mockResolvedValue(
     new Response(null, {
       status: 302,
       headers: { Location: 'https://untrusted.invalid/' },
     }),
   );
-  vi.stubGlobal('fetch', fetcher);
-  await expect(
-    razorpay(config).createOrder(receipt, 74900),
-  ).rejects.toMatchObject({ httpStatus: 302, phase: 'http' });
+  await expect(createOrder()).rejects.toMatchObject({
+    httpStatus: 302,
+    phase: 'http',
+  });
   expect(fetcher).toHaveBeenCalledTimes(1);
-  expect(fetcher.mock.calls[0][1].redirect).toBe('manual');
+  expect(fetcher.mock.calls[0][1]?.redirect).toBe('manual');
 });
 
 test('receipt lookup filters exact matches and follows pagination', async () => {
-  const fetcher = vi
-    .fn()
-    .mockResolvedValueOnce(
-      Response.json({
-        count: 100,
-        items: Array.from({ length: 100 }, () => ({
-          ...order,
-          receipt: `${receipt}x`,
-        })),
-      }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({ count: 1, items: [{ ...order, amount_paid: null }] }),
-    );
-  vi.stubGlobal('fetch', fetcher);
-  expect(await razorpay(config).findOrders(receipt)).toEqual([
-    { ...order, amount_paid: null },
-  ]);
+  const other = { ...order, receipt: `${receipt}x` },
+    match = { ...order, amount_paid: null };
+  const fetcher = mockFetch()
+    .mockResolvedValueOnce(Response.json(listOf(...Array(100).fill(other))))
+    .mockResolvedValueOnce(Response.json(listOf(match)));
+  expect(await api.findOrders(receipt)).toEqual([match]);
   expect(fetcher.mock.calls[1][0]).toContain('skip=100');
 });
 
@@ -115,32 +86,21 @@ test('refund replay uses the same key and exact body; provider PII is stripped',
     currency: 'INR',
     status: 'processed',
   };
-  const fetcher = vi
-    .fn()
-    .mockImplementation(() =>
-      Promise.resolve(Response.json({ ...refund, contact: 'private' })),
-    );
-  vi.stubGlobal('fetch', fetcher);
-  const api = razorpay(config),
-    key = randomUUID();
+  const fetcher = mockFetch().mockImplementation(async () =>
+    Response.json({ ...refund, contact: 'private' }),
+  );
+  const key = randomUUID();
   expect(await api.refund('pay_fixture', 74900, key)).toEqual(refund);
   await api.refund('pay_fixture', 74900, key);
-  expect(fetcher.mock.calls[0][1].body).toBe(fetcher.mock.calls[1][1].body);
-  expect(fetcher.mock.calls[1][1].headers['X-Refund-Idempotency']).toBe(key);
+  const [first, replay] = fetcher.mock.calls.map(([, init]) => init);
+  expect(first?.body).toBe(replay?.body);
+  expect(replay?.headers).toHaveProperty('X-Refund-Idempotency', key);
 });
 
 test('malformed and oversized successful responses remain ambiguous', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ id: 'order_bad' }))
-      .mockResolvedValueOnce(new Response(' '.repeat(262145))),
-  );
-  await expect(
-    razorpay(config).createOrder(receipt, 74900),
-  ).rejects.toBeInstanceOf(ProviderUnavailable);
-  await expect(
-    razorpay(config).createOrder(receipt, 74900),
-  ).rejects.toBeInstanceOf(ProviderUnavailable);
+  mockFetch()
+    .mockResolvedValueOnce(Response.json({ id: 'order_bad' }))
+    .mockResolvedValueOnce(new Response(' '.repeat(262145)));
+  await expect(createOrder()).rejects.toBeInstanceOf(ProviderUnavailable);
+  await expect(createOrder()).rejects.toBeInstanceOf(ProviderUnavailable);
 });

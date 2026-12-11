@@ -6,76 +6,56 @@ import {
   failPaymentJob,
   finishPaymentJob,
 } from '../../packages/backend/src/payment-jobs';
-import { createDatabase } from '../../packages/db/src/client';
-import { fixtureClient } from '../support/fixtures';
+import {
+  claimed,
+  cleanUpAfterTest,
+  ownerClient,
+  runtimeDatabase,
+} from '../support/scenario';
 
 test('payment outbox rolls back, claims once, and fences stale completion', async () => {
-  const owner = await fixtureClient();
-  const a = createDatabase(
-    process.env.DATABASE_URL ?? '',
-    process.env.CI_DATABASE_PROXY,
-  );
-  const b = createDatabase(
-    process.env.DATABASE_URL ?? '',
-    process.env.CI_DATABASE_PROXY,
-  );
+  const owner = await ownerClient(),
+    a = runtimeDatabase(),
+    b = runtimeDatabase();
   const resource = randomUUID(),
     rolledBack = randomUUID();
-  try {
-    await expect(
-      a.db.transaction(async (tx) => {
-        await enqueuePaymentJob(tx, 'ORDER', rolledBack);
-        throw new Error('injected rollback');
-      }),
-    ).rejects.toThrow('injected rollback');
-    expect(
-      (
-        await owner.query('SELECT id FROM payment_jobs WHERE resource_id=$1', [
-          rolledBack,
-        ])
-      ).rowCount,
-    ).toBe(0);
-    await a.db.transaction(async (tx) => {
-      await enqueuePaymentJob(tx, 'ORDER', resource);
-      await enqueuePaymentJob(tx, 'ORDER', resource);
-    });
-    expect(await claimPaymentJob(a.db, rolledBack)).toBeUndefined();
-    const claims = await Promise.all([
-      claimPaymentJob(a.db, resource),
-      claimPaymentJob(b.db, resource),
-    ]);
-    const job = claims.find((j) => j?.resourceId === resource);
-    expect(job).toBeDefined();
-    expect(claims.filter((j) => j?.resourceId === resource)).toHaveLength(1);
-    if (!job) throw new Error('Missing claim');
-    await owner.query(
-      "UPDATE payment_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
-      [job.id],
-    );
-    expect(await a.db.transaction((tx) => finishPaymentJob(tx, job))).toBe(
-      false,
-    );
-    const replacement = await claimPaymentJob(b.db, resource);
-    expect(replacement?.id).toBe(job.id);
-    expect(replacement?.leaseToken).not.toBe(job.leaseToken);
-    if (!replacement) throw new Error('Missing replacement');
-    await failPaymentJob(a.db, job, 'PROCESSING_FAILED');
-    expect(
-      await b.db.transaction((tx) => finishPaymentJob(tx, replacement)),
-    ).toBe(true);
-    const row = (
-      await owner.query(
-        'SELECT state,attempts,lease_token FROM payment_jobs WHERE id=$1',
-        [job.id],
-      )
-    ).rows[0];
-    expect(row).toEqual({ state: 'DONE', attempts: 2, lease_token: null });
-  } finally {
-    await owner.query(
-      'DELETE FROM payment_jobs WHERE resource_id=ANY($1::uuid[])',
-      [[resource, rolledBack]],
-    );
-    await Promise.all([a.close(), b.close()]);
-    await owner.end();
-  }
+  cleanUpAfterTest(
+    owner,
+    () =>
+      owner.run`DELETE FROM payment_jobs WHERE resource_id=ANY(${[resource, rolledBack]}::uuid[])`,
+  );
+  await expect(
+    a.transaction(async (tx) => {
+      await enqueuePaymentJob(tx, 'ORDER', rolledBack);
+      throw new Error('injected rollback');
+    }),
+  ).rejects.toThrow('injected rollback');
+  expect(await owner.count('payment_jobs', { resource_id: rolledBack })).toBe(
+    0,
+  );
+  await a.transaction(async (tx) => {
+    await enqueuePaymentJob(tx, 'ORDER', resource);
+    await enqueuePaymentJob(tx, 'ORDER', resource);
+  });
+  expect(await claimPaymentJob(a, rolledBack)).toBeUndefined();
+  const claims = await Promise.all([
+    claimPaymentJob(a, resource),
+    claimPaymentJob(b, resource),
+  ]);
+  const job = claims.find((j) => j?.resourceId === resource);
+  expect(job).toBeDefined();
+  expect(claims.filter((j) => j?.resourceId === resource)).toHaveLength(1);
+  if (!job) throw new Error('Missing claim');
+  await owner.run`UPDATE payment_jobs SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=${job.id}`;
+  expect(await a.transaction((tx) => finishPaymentJob(tx, job))).toBe(false);
+  const replacement = await claimed(claimPaymentJob(b, resource));
+  expect(replacement.id).toBe(job.id);
+  expect(replacement.leaseToken).not.toBe(job.leaseToken);
+  await failPaymentJob(a, job, 'PROCESSING_FAILED');
+  expect(await b.transaction((tx) => finishPaymentJob(tx, replacement))).toBe(
+    true,
+  );
+  expect(
+    await owner.row`SELECT state,attempts,lease_token FROM payment_jobs WHERE id=${job.id}`,
+  ).toEqual({ state: 'DONE', attempts: 2, lease_token: null });
 });
