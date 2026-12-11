@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, hash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -55,8 +55,9 @@ const run = (args: string[], capture = false) => {
     );
   return result.stdout?.trim() ?? '';
 };
-const escapePass = (value: string) =>
-  value.replaceAll('\\', '\\\\').replaceAll(':', '\\:');
+const writePrivate = (name: string, contents: string) =>
+  writeFile(`${directory}/${name}`, contents, { mode: 0o600 });
+const restoreDatabase = ['-U', 'postgres', '-d', 'kwikbus_restore'];
 const source = new pg.Client({
   connectionString: settings.MIGRATION_DATABASE_URL,
   connectionTimeoutMillis: 10000,
@@ -84,23 +85,17 @@ try {
     throw new Error('Source invariants failed; no restore is promoted.');
   // The pinned minimal PostgreSQL image has no system CA bundle. Supply Node's
   // bundled public trust roots explicitly; never downgrade verify-full.
-  await writeFile(`${directory}/roots.pem`, rootCertificates.join('\n'), {
-    mode: 0o600,
-  });
-  const service = `[source]\nhost=${sourceUrl.hostname}\nport=${sourceUrl.port || 5432}\ndbname=kwikbus_v0\nuser=${decodeURIComponent(sourceUrl.username)}\nsslmode=verify-full\nsslrootcert=/evidence/roots.pem\n`;
-  const password = [
-    sourceUrl.hostname,
-    sourceUrl.port || '5432',
-    'kwikbus_v0',
-    decodeURIComponent(sourceUrl.username),
-    decodeURIComponent(sourceUrl.password),
-  ]
-    .map(escapePass)
+  await writePrivate('roots.pem', rootCertificates.join('\n'));
+  const host = sourceUrl.hostname;
+  const port = sourceUrl.port || '5432';
+  const user = decodeURIComponent(sourceUrl.username);
+  const password = decodeURIComponent(sourceUrl.password);
+  const service = `[source]\nhost=${host}\nport=${port}\ndbname=kwikbus_v0\nuser=${user}\nsslmode=verify-full\nsslrootcert=/evidence/roots.pem\n`;
+  const passfile = [host, port, 'kwikbus_v0', user, password]
+    .map((value) => value.replaceAll('\\', '\\\\').replaceAll(':', '\\:'))
     .join(':');
-  await writeFile(`${directory}/pg_service.conf`, service, { mode: 0o600 });
-  await writeFile(`${directory}/source.pgpass`, `${password}\n`, {
-    mode: 0o600,
-  });
+  await writePrivate('pg_service.conf', service);
+  await writePrivate('source.pgpass', `${passfile}\n`);
   const dumpStarted = performance.now();
   run([
     'run',
@@ -149,9 +144,8 @@ try {
   // The image's temporary init server accepts Unix-socket probes before the
   // requested DB exists, then restarts. Only the final server listens on TCP.
   // Probe the real restore DB over container loopback; no host port/network.
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    const probe = spawnSync(
+  const restoreReady = () =>
+    spawnSync(
       'docker',
       [
         'exec',
@@ -163,31 +157,23 @@ try {
         'psql',
         '-h',
         '127.0.0.1',
-        '-U',
-        'postgres',
-        '-d',
-        'kwikbus_restore',
+        ...restoreDatabase,
         '--no-password',
         '-Atc',
         'SELECT 1',
       ],
       { stdio: 'ignore' },
-    );
-    if (probe.status === 0) {
-      ready = true;
-      break;
-    }
+    ).status === 0;
+  for (let attempt = 1; !restoreReady(); attempt++) {
     await setTimeout(1000);
+    if (attempt === 60)
+      throw new Error('Isolated restore target did not start.');
   }
-  if (!ready) throw new Error('Isolated restore target did not start.');
   run([
     'exec',
     container,
     'pg_restore',
-    '-U',
-    'postgres',
-    '-d',
-    'kwikbus_restore',
+    ...restoreDatabase,
     '--exit-on-error',
     '--no-owner',
     '--no-acl',
@@ -196,18 +182,7 @@ try {
   const target = (query: string) =>
     JSON.parse(
       run(
-        [
-          'exec',
-          container,
-          'psql',
-          '-U',
-          'postgres',
-          '-d',
-          'kwikbus_restore',
-          '-XAt',
-          '-c',
-          query,
-        ],
+        ['exec', container, 'psql', ...restoreDatabase, '-XAt', '-c', query],
         true,
       ),
     );
@@ -229,15 +204,14 @@ try {
     cipher,
     createWriteStream(`${directory}/kwikbus.dump.aesgcm`, { mode: 0o600 }),
   );
-  await writeFile(
-    `${directory}/recovery-key.json`,
+  await writePrivate(
+    'recovery-key.json',
     JSON.stringify({
       algorithm: 'aes-256-gcm',
       key: key.toString('hex'),
       iv: iv.toString('hex'),
       tag: cipher.getAuthTag().toString('hex'),
     }),
-    { mode: 0o600 },
   );
   await rm(`${directory}/kwikbus.dump`);
   const evidence = {
@@ -258,9 +232,7 @@ try {
       (a: number, b) => a + Number(b),
       0,
     ),
-    schemaSha256: createHash('sha256')
-      .update(JSON.stringify(expectedSchema))
-      .digest('hex'),
+    schemaSha256: hash('sha256', JSON.stringify(expectedSchema)),
     schemaCountsAndInvariantsMatch: true,
     invariants: actualInvariants,
     encryptedArchive:
@@ -268,11 +240,7 @@ try {
     limits:
       'One portable snapshot drill, not continuous offsite backup or an RPO/RTO service guarantee. No production database was replaced.',
   };
-  await writeFile(
-    `${directory}/evidence.json`,
-    `${JSON.stringify(evidence, null, 2)}\n`,
-    { mode: 0o600 },
-  );
+  await writePrivate('evidence.json', `${JSON.stringify(evidence, null, 2)}\n`);
   console.log(JSON.stringify(evidence, null, 2));
 } finally {
   if (exported) await source.query('ROLLBACK').catch(() => {});

@@ -40,15 +40,7 @@ for (const file of implementationFiles)
     .update(file)
     .update('\0')
     .update(await readFile(file));
-const report: {
-  timestamp: string;
-  runtime: string;
-  database: string;
-  scenarios: Record<string, unknown>[];
-  implementationSha256: string;
-  implementationFiles: string[];
-  runtimeRole: string;
-} = {
+const report = {
   timestamp: new Date().toISOString(),
   runtimeRole: new URL(process.env.DATABASE_URL ?? '').username,
   implementationSha256: implementationHash.digest('hex'),
@@ -57,8 +49,12 @@ const report: {
   database: process.env.CI_DATABASE_PROXY
     ? 'Isolated PostgreSQL 18 through Neon WebSocket proxy (no Neon pooler)'
     : 'Neon PostgreSQL 18, pooled WebSocket transactions',
-  scenarios: [],
+  scenarios: [] as Record<string, unknown>[],
 };
+function pass(message: string, scenario: Record<string, unknown>) {
+  report.scenarios.push(scenario);
+  console.log(`PASS: ${message}`);
+}
 const client = await fixtureClient(),
   observer = await fixtureClient();
 const tripIds: string[] = [],
@@ -128,32 +124,28 @@ try {
       return item.value;
     });
   }
-  async function audit(id: string) {
-    return (
-      await client.query(
-        `SELECT (SELECT count(*)::int FROM bookings WHERE trip_id=$1 AND status='HELD') AS held,(SELECT count(*)::int FROM seat_allocations WHERE trip_id=$1) AS allocations,(SELECT count(*)::int FROM booking_items WHERE trip_id=$1) AS items,(SELECT count(*)::int FROM booking_events WHERE booking_id IN(SELECT id FROM bookings WHERE trip_id=$1)) AS events`,
-        [id],
-      )
-    ).rows[0];
+  async function assertRows(id: string, expected: Record<string, number>) {
+    const { rows } = await client.query(
+      `SELECT (SELECT count(*)::int FROM bookings WHERE trip_id=$1 AND status='HELD') AS held,(SELECT count(*)::int FROM seat_allocations WHERE trip_id=$1) AS allocations,(SELECT count(*)::int FROM booking_items WHERE trip_id=$1) AS items,(SELECT count(*)::int FROM booking_events WHERE booking_id IN(SELECT id FROM bookings WHERE trip_id=$1)) AS events`,
+      [id],
+    );
+    assert.deepEqual(rows[0], expected);
   }
   const last = await trip(['1A']);
   const started = performance.now();
   const keys = customers.map(() => randomUUID());
-  const burst = await Promise.allSettled(
+  const race = await collect(
     customers.map((_, i) => reserve(last, i, ['1A'], keys[i], i % 2, false)),
   );
-  const race = burst.map((r) => {
-    if (r.status === 'rejected') throw r.reason;
-    return r.value;
-  });
-  const initialBusy = race.filter(
-    (r) => r.body.code === 'RESOURCE_BUSY',
-  ).length;
-  const burstOutcomes: Record<string, number> = {};
-  for (const result of race) {
-    const label = `${result.status}:${result.body.code ?? 'SUCCESS'}`;
-    burstOutcomes[label] = (burstOutcomes[label] ?? 0) + 1;
-  }
+  const countOutcomes = (successLabel: string) => {
+    const counts: Record<string, number> = {};
+    for (const { status, body } of race) {
+      const label = `${status}:${body.code ?? successLabel}`;
+      counts[label] = (counts[label] ?? 0) + 1;
+    }
+    return counts;
+  };
+  const burstOutcomes = countOutcomes('SUCCESS');
   console.log(
     JSON.stringify({ event: 'burst_outcomes', counts: burstOutcomes }),
   );
@@ -165,13 +157,14 @@ try {
           ['RESOURCE_BUSY', 'SEATS_UNAVAILABLE'].includes(r.body.code ?? '')),
     ),
   );
+  const unresolved = race
+    .map((result, index) => ({ result, index }))
+    .filter(({ result }) => result.body.code === 'RESOURCE_BUSY');
+  const initialBusy = unresolved.length;
   console.log(
     `Burst complete: ${initialBusy} bounded busy responses; recovering with original keys.`,
   );
   // Retry in small groups after the simultaneous burst; preserve original keys.
-  const unresolved = race
-    .map((result, index) => ({ result, index }))
-    .filter(({ result }) => result.body.code === 'RESOURCE_BUSY');
   for (let start = 0; start < unresolved.length; start += 4) {
     await collect(
       unresolved.slice(start, start + 4).map(async ({ index }) => {
@@ -179,31 +172,15 @@ try {
       }),
     );
   }
-  console.log(
-    'Resolved status counts:',
-    Object.fromEntries(
-      [...new Set(race.map((r) => `${r.status}:${r.body.code ?? 'HELD'}`))].map(
-        (key) => [
-          key,
-          race.filter((r) => `${r.status}:${r.body.code ?? 'HELD'}` === key)
-            .length,
-        ],
-      ),
-    ),
-  );
+  console.log('Resolved status counts:', countOutcomes('HELD'));
   assert.equal(race.filter((r) => r.status === 201).length, 1);
   assert.equal(
     race.filter((r) => r.status === 409 && r.body.code === 'SEATS_UNAVAILABLE')
       .length,
     99,
   );
-  assert.deepEqual(await audit(last), {
-    held: 1,
-    allocations: 1,
-    items: 1,
-    events: 1,
-  });
-  report.scenarios.push({
+  await assertRows(last, { held: 1, allocations: 1, items: 1, events: 1 });
+  pass('last-seat race (1 winner, 99 conflicts)', {
     name: '100 customers race for the last seat across two instances',
     winners: 1,
     conflicts: 99,
@@ -214,7 +191,6 @@ try {
     dependencyRetries,
     elapsedMs: Math.round(performance.now() - started),
   });
-  console.log('PASS: last-seat race (1 winner, 99 conflicts)');
   // Each scenario below gets its own customers: an account may only hold
   // MAX_LIVE_HOLDS reservations at once, and these scenarios leave theirs live.
   const duplicate = await trip(),
@@ -226,20 +202,14 @@ try {
   );
   assert.ok(replay.every((r) => r.status === 201));
   assert.equal(new Set(replay.map((r) => r.body.id)).size, 1);
-  assert.deepEqual(await audit(duplicate), {
-    held: 1,
-    allocations: 2,
-    items: 2,
-    events: 1,
-  });
-  report.scenarios.push({
+  await assertRows(duplicate, { held: 1, allocations: 2, items: 2, events: 1 });
+  pass('concurrent idempotency replays', {
     name: '12 concurrent same-key requests',
     responses: 12,
     bookings: 1,
     events: 1,
     allocations: 2,
   });
-  console.log('PASS: concurrent idempotency replays');
   const overlap = await trip();
   const parties = await collect([
     reserve(overlap, 11, ['1A', '1B']),
@@ -247,19 +217,13 @@ try {
   ]);
   assert.equal(parties.filter((r) => r.status === 201).length, 1);
   assert.equal(parties.filter((r) => r.status === 409).length, 1);
-  assert.deepEqual(await audit(overlap), {
-    held: 1,
-    allocations: 2,
-    items: 2,
-    events: 1,
-  });
-  report.scenarios.push({
+  await assertRows(overlap, { held: 1, allocations: 2, items: 2, events: 1 });
+  pass('overlapping parties stay atomic', {
     name: 'Overlapping two-seat parties',
     winners: 1,
     conflicts: 1,
     partialParties: 0,
   });
-  console.log('PASS: overlapping parties stay atomic');
   const expired = await trip();
   const old = await reserve(expired, 13, ['1A', '1B']);
   assert.equal(old.status, 201);
@@ -277,20 +241,14 @@ try {
     ).rows[0].status,
     'EXPIRED',
   );
-  assert.deepEqual(await audit(expired), {
-    held: 1,
-    allocations: 1,
-    items: 3,
-    events: 3,
-  });
-  report.scenarios.push({
+  await assertRows(expired, { held: 1, allocations: 1, items: 3, events: 3 });
+  pass('expired party reclaimed without scheduler', {
     name: 'Lazy expiry without scheduler',
     oldBooking: 'EXPIRED',
     replacement: 'HELD',
     allocations: 1,
     unrequestedOldSeatReleased: true,
   });
-  console.log('PASS: expired party reclaimed without scheduler');
   async function waitForLock() {
     for (let i = 0; i < 100; i++) {
       const r = await observer.query(
@@ -321,52 +279,28 @@ try {
   const closed = await waiting;
   assert.equal(closed.status, 409);
   assert.equal(closed.body.code, 'SALES_CLOSED');
-  assert.deepEqual(await audit(deadline), {
-    held: 0,
-    allocations: 0,
-    items: 0,
-    events: 0,
-  });
-  report.scenarios.push({
+  await assertRows(deadline, { held: 0, allocations: 0, items: 0, events: 0 });
+  pass('time is checked after lock acquisition', {
     name: 'Sales deadline crossed while waiting for trip lock',
     response: 'SALES_CLOSED',
     allocations: 0,
   });
-  console.log('PASS: time is checked after lock acquisition');
   const busyTrip = await trip(),
     busyKey = randomUUID();
   await client.query('BEGIN');
   await client.query('SELECT id FROM trips WHERE id=$1 FOR UPDATE', [busyTrip]);
-  const busyResponse = await fetch(`${endpoints[0]}/api/v1/holds`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: origin,
-      Cookie: customers[16].cookie,
-      'Idempotency-Key': busyKey,
-    },
-    body: JSON.stringify({
-      tripId: busyTrip,
-      seatLabels: ['1A'],
-      expectedTotalMinor: 74900,
-      currency: 'INR',
-    }),
-  });
+  const busy = await reserve(busyTrip, 16, ['1A'], busyKey, 0, false);
   await client.query('COMMIT');
-  assert.equal(busyResponse.status, 409);
-  assert.equal(
-    ((await busyResponse.json()) as { code: string }).code,
-    'RESOURCE_BUSY',
-  );
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.code, 'RESOURCE_BUSY');
   const retried = await reserve(busyTrip, 16, ['1A'], busyKey);
   assert.equal(retried.status, 201);
-  report.scenarios.push({
+  pass('lock timeout rolls back and same-key retry succeeds', {
     name: 'Bounded lock timeout and safe same-key retry',
     first: 'RESOURCE_BUSY',
     retry: 201,
     allocations: 1,
   });
-  console.log('PASS: lock timeout rolls back and same-key retry succeeds');
   const sameUserTrip = await trip();
   const differentKeys = await collect([
     reserve(sameUserTrip, 17, ['1A'], randomUUID(), 0),
@@ -377,21 +311,18 @@ try {
     differentKeys.filter((r) => r.body.code === 'ACTIVE_HOLD_EXISTS').length,
     1,
   );
-  assert.deepEqual(await audit(sameUserTrip), {
+  await assertRows(sameUserTrip, {
     held: 1,
     allocations: 1,
     items: 1,
     events: 1,
   });
-  report.scenarios.push({
+  pass('different keys cannot create two active holds for one customer', {
     name: 'Same customer, different keys and seats across two instances',
     bookings: 1,
     allocations: 1,
     secondResponse: 'ACTIVE_HOLD_EXISTS',
   });
-  console.log(
-    'PASS: different keys cannot create two active holds for one customer',
-  );
   const faultTrip = await trip(),
     faultKey = randomUUID(),
     faultName = `quickbus_fault_${randomUUID().replaceAll('-', '')}`;
@@ -411,7 +342,7 @@ try {
       false,
     );
     assert.equal(failed.status, 503);
-    assert.deepEqual(await audit(faultTrip), {
+    await assertRows(faultTrip, {
       held: 0,
       allocations: 0,
       items: 0,
@@ -434,7 +365,7 @@ try {
   }
   const recovered = await reserve(faultTrip, 18, ['1A', '1B'], faultKey);
   assert.equal(recovered.status, 201);
-  report.scenarios.push({
+  pass('injected write failure rolls back the complete command', {
     name: 'Injected allocation failure after booking and items writes',
     rolledBack: [
       'booking',
@@ -445,7 +376,6 @@ try {
     ],
     sameKeyRetry: 201,
   });
-  console.log('PASS: injected write failure rolls back the complete command');
   const invariant = await client.query(
     `SELECT
     (SELECT count(*)::int FROM booking_items i JOIN bookings b ON b.id=i.booking_id WHERE b.trip_id=ANY($1::uuid[]) AND b.status IN ('HELD','PAYMENT_PENDING','CONFIRMED') AND NOT EXISTS(SELECT 1 FROM seat_allocations a WHERE a.booking_id=i.booking_id AND a.trip_id=i.trip_id AND a.seat_label=i.seat_label)) AS missing_allocations,

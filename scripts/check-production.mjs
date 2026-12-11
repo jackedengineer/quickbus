@@ -27,22 +27,17 @@ async function probe(path, validate, { authorized = false } = {}) {
 }
 async function check() {
   if (drill) throw new Error('INTENTIONAL_MONITOR_DRILL');
-  await probe(
-    '/api/health/ready',
-    async (response) => {
-      if ((await response.json()).status !== 'ok')
-        throw new Error('DATABASE_NOT_READY');
-    },
-    { authorized: true },
-  );
-  await probe(
-    '/api/health/maintenance',
-    async (response) => {
-      if ((await response.json()).status !== 'ok')
-        throw new Error('MAINTENANCE_DEGRADED');
-    },
-    { authorized: true },
-  );
+  for (const [path, code] of [
+    ['/api/health/ready', 'DATABASE_NOT_READY'],
+    ['/api/health/maintenance', 'MAINTENANCE_DEGRADED'],
+  ])
+    await probe(
+      path,
+      async (response) => {
+        if ((await response.json()).status !== 'ok') throw new Error(code);
+      },
+      { authorized: true },
+    );
   await probe('/api/v1/session', async (response) => {
     const session = await response.json();
     if (
@@ -65,11 +60,9 @@ async function check() {
       throw new Error('HOME_NOT_RENDERED');
   });
 }
-let passed = false;
 for (let attempt = 1; attempt <= 3; attempt++) {
   try {
     await check();
-    passed = true;
     break;
   } catch (error) {
     // Only our own bounded error codes are emitted; never response bodies/headers.
@@ -86,11 +79,11 @@ for (let attempt = 1; attempt <= 3; attempt++) {
       }),
     );
     if (attempt < 3) await setTimeout(drill ? 10 : 5000);
+    else {
+      console.error(
+        '::error title=KwikBus production health::Three consecutive checks failed. Follow docs/operations.md; do not bypass TLS or alter data.',
+      );
+      process.exitCode = 1;
+    }
   }
-}
-if (!passed) {
-  console.error(
-    '::error title=KwikBus production health::Three consecutive checks failed. Follow docs/operations.md; do not bypass TLS or alter data.',
-  );
-  process.exitCode = 1;
 }

@@ -30,23 +30,17 @@ if (
   throw new Error(
     'Release requires a clean main checkout equal to the pushed origin/main.',
   );
-const ci = (await (
-  await fetch(
-    `https://api.github.com/repos/jackedengineer/quickbus/actions/runs/${ciRun}`,
-    {
-      headers: {
-        'User-Agent': 'KwikBus-release',
-        Accept: 'application/vnd.github+json',
-      },
-      signal: AbortSignal.timeout(15000),
+const ciResponse = await fetch(
+  `https://api.github.com/repos/jackedengineer/quickbus/actions/runs/${ciRun}`,
+  {
+    headers: {
+      'User-Agent': 'KwikBus-release',
+      Accept: 'application/vnd.github+json',
     },
-  )
-).json()) as {
-  head_sha?: string;
-  name?: string;
-  conclusion?: string;
-  status?: string;
-};
+    signal: AbortSignal.timeout(15000),
+  },
+);
+const ci = (await ciResponse.json()) as Record<string, unknown>;
 if (
   ci.head_sha !== revision ||
   ci.name !== 'Quality' ||
@@ -98,6 +92,10 @@ if (
   throw new Error(
     'Reviewed canonical origin/private API configuration required.',
   );
+const apiTarget = ['-c', 'apps/api/wrangler.jsonc', '--env', 'production'];
+const webTarget = ['-c', 'apps/web/wrangler.jsonc'];
+const builtWebTarget = ['-c', 'apps/web/dist/server/wrangler.json'];
+const productionTsx = ['--env-file=.env.production', '--import', 'tsx'];
 function run(
   command: string,
   commandArgs: string[],
@@ -113,19 +111,10 @@ function run(
       'Release step failed; retain the evidence and follow the recovery runbook.',
     );
 }
-function versions(config: string, api = false) {
+function activeVersion(target: string[]) {
   const output = execFileSync(
     'pnpm',
-    [
-      'exec',
-      'wrangler',
-      'deployments',
-      'list',
-      '-c',
-      config,
-      ...(api ? ['--env', 'production'] : []),
-      '--json',
-    ],
+    ['exec', 'wrangler', 'deployments', 'list', ...target, '--json'],
     { encoding: 'utf8' },
   );
   const deployments = JSON.parse(output) as {
@@ -143,6 +132,10 @@ function versions(config: string, api = false) {
     throw new Error('A single 100% Worker version is required before release.');
   return latest.versions[0].version_id;
 }
+const activeVersions = () => ({
+  api: activeVersion(apiTarget),
+  web: activeVersion(webTarget),
+});
 await mkdir('artifacts/local/releases', { recursive: true, mode: 0o700 });
 const filename = `artifacts/local/releases/${revision.slice(0, 12)}.json`;
 const client = new pg.Client({
@@ -175,59 +168,27 @@ try {
   );
   if (!lock.rows[0].locked)
     throw new Error('Another production release is running.');
-  evidence.previous = {
-    api: versions('apps/api/wrangler.jsonc', true),
-    web: versions('apps/web/wrangler.jsonc'),
-  };
+  evidence.previous = activeVersions();
   await save();
   run('pnpm', ['check'], { CLOUDFLARE_ENV: 'production' });
   run('pnpm', ['cf:check']);
   run('pnpm', ['exec', 'vitest', 'run', 'tests/unit']);
   run('pnpm', ['audit', '--audit-level=high']);
   if (migrate) {
-    run('node', [
-      '--env-file=.env.production',
-      '--import',
-      'tsx',
-      'scripts/migrate.ts',
-    ]);
-    run('node', [
-      '--env-file=.env.production',
-      '--import',
-      'tsx',
-      'scripts/grant-runtime.ts',
-    ]);
-    run(
-      'node',
-      [
-        '--env-file=.env.production',
-        '--import',
-        'tsx',
-        'scripts/seed-production.ts',
-      ],
-      { CONFIRM_DEMO_INVENTORY: 'kwikbus_v0' },
-    );
+    run('node', [...productionTsx, 'scripts/migrate.ts']);
+    run('node', [...productionTsx, 'scripts/grant-runtime.ts']);
+    run('node', [...productionTsx, 'scripts/seed-production.ts'], {
+      CONFIRM_DEMO_INVENTORY: 'kwikbus_v0',
+    });
   }
   // Real runtime-role work establishes initial job state while Cron propagation
   // settles. Subsequent production cron invocations must advance the heartbeat.
-  run(
-    'node',
-    [
-      '--env-file=.env.production',
-      '--import',
-      'tsx',
-      'scripts/prime-maintenance.ts',
-    ],
-    { CONFIRM_MAINTENANCE: 'kwikbus_v0' },
-  );
-  evidence.financialAndInventoryAudit = (
-    await client.query(invariantQuery)
-  ).rows[0].value;
-  if (
-    Object.values(evidence.financialAndInventoryAudit ?? {}).some(
-      (count) => count !== 0,
-    )
-  )
+  run('node', [...productionTsx, 'scripts/prime-maintenance.ts'], {
+    CONFIRM_MAINTENANCE: 'kwikbus_v0',
+  });
+  const invariants = (await client.query(invariantQuery)).rows[0].value;
+  evidence.financialAndInventoryAudit = invariants;
+  if (Object.values(invariants).some((count) => count !== 0))
     throw new Error(
       'Inventory or financial audit failed; do not reopen checkout.',
     );
@@ -243,10 +204,7 @@ try {
       'wrangler',
       'versions',
       'upload',
-      '-c',
-      'apps/api/wrangler.jsonc',
-      '--env',
-      'production',
+      ...apiTarget,
       '--var',
       'PAYMENTS_ENABLED:false',
       '--message',
@@ -257,14 +215,7 @@ try {
   const uploaded = (await readFile(outputPath, 'utf8'))
     .trim()
     .split('\n')
-    .map(
-      (line) =>
-        JSON.parse(line) as {
-          type: string;
-          worker_name?: string;
-          version_id?: string;
-        },
-    )
+    .map((line) => JSON.parse(line))
     .find(
       (entry) =>
         entry.type === 'version-upload' && entry.worker_name === 'kwikbus-api',
@@ -276,15 +227,7 @@ try {
   evidence.recoveryApi = uploaded.version_id;
   evidence.state = 'deploying';
   await save();
-  run('pnpm', [
-    'exec',
-    'wrangler',
-    'deploy',
-    '-c',
-    'apps/api/wrangler.jsonc',
-    '--env',
-    'production',
-  ]);
+  run('pnpm', ['exec', 'wrangler', 'deploy', ...apiTarget]);
   if (migrate) {
     // The previous API may have published a legacy-shaped trip while migrations
     // ran. Reconcile after its replacement, before the web consumes stop menus.
@@ -300,17 +243,8 @@ try {
     await client.query('RESET lock_timeout');
     await client.query('RESET statement_timeout');
   }
-  run('pnpm', [
-    'exec',
-    'wrangler',
-    'deploy',
-    '-c',
-    'apps/web/dist/server/wrangler.json',
-  ]);
-  evidence.deployed = {
-    api: versions('apps/api/wrangler.jsonc', true),
-    web: versions('apps/web/wrangler.jsonc'),
-  };
+  run('pnpm', ['exec', 'wrangler', 'deploy', ...builtWebTarget]);
+  evidence.deployed = activeVersions();
   await save();
   run('node', ['scripts/check-production.mjs']);
   evidence.state = 'http-verified; real browser acceptance still required';

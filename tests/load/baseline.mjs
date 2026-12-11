@@ -4,14 +4,9 @@ import http from 'k6/http';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
 const fixturePath = __ENV.FIXTURE || '../../artifacts/local/load/fixture.json';
-const trips = new SharedArray(
-  'trips',
-  () => JSON.parse(open(fixturePath)).trips,
-);
-const customers = new SharedArray(
-  'customers',
-  () => JSON.parse(open(fixturePath)).customers,
-);
+const readFixture = () => JSON.parse(open(fixturePath));
+const trips = new SharedArray('trips', () => readFixture().trips);
+const customers = new SharedArray('customers', () => readFixture().customers);
 const edge = __ENV.EDGE_FIXTURE === 'true';
 const endpoints = edge
   ? [
@@ -22,7 +17,7 @@ const endpoints = edge
       (port) => `http://host.docker.internal:${port}`,
     );
 const loadToken = new SharedArray('run credential', () => [
-  JSON.parse(open(fixturePath)).loadToken ?? '',
+  readFixture().loadToken ?? '',
 ])[0];
 if (edge && !/^[a-f0-9]{64}$/.test(loadToken))
   throw Error('The isolated edge run requires its private fixture credential.');
@@ -147,27 +142,25 @@ export function read() {
   const trip =
     trips[__ENV.HOT_TRIP === 'true' ? 0 : i % (i % 10 < 7 ? 20 : trips.length)];
   const customer = customers[exec.vu.idInTest % customers.length];
+  const get = (path, name) => request('GET', path, null, customer, name);
   switch (i % 10) {
     case 0:
-      request('GET', '/catalog', null, customer, 'catalog');
+      get('/catalog', 'catalog');
       break;
     case 1:
-      request('GET', '/bookings', null, customer, 'owned-bookings');
+      get('/bookings', 'owned-bookings');
       break;
     case 2:
     case 3:
-      request('GET', `/trips/${trip.id}/seats`, null, customer, 'seats');
+      get(`/trips/${trip.id}/seats`, 'seats');
       break;
     case 4:
     case 5:
-      request('GET', `/trips/${trip.id}`, null, customer, 'trip');
+      get(`/trips/${trip.id}`, 'trip');
       break;
     default: {
-      const r = request(
-        'GET',
+      const r = get(
         `/trips?from=${trip.origin}&to=${trip.destination}&date=${trip.date}&adults=1&sort=departure&limit=10`,
-        null,
-        customer,
         'search',
       );
       searchTime.add(r.timings.duration);

@@ -38,33 +38,28 @@ const runtime = createDatabase(url.toString());
 try {
   if (values.execute) {
     const max = values['max-affected'];
+    const reason = values.reason as TripCancellationReason;
     if (
       values['confirm-database'] !== database ||
       !values.actor ||
-      !tripCancellationReasons.includes(
-        values.reason as TripCancellationReason,
-      ) ||
+      !tripCancellationReasons.includes(reason) ||
       !max ||
       !/^\d+$/.test(max)
     )
       throw Error(
         'Execute requires --confirm-database <name> --actor <operator-slug> --reason OPERATOR_CANCELLED|SCHEDULE_CORRECTION|DEMO_RECOVERY --max-affected <reviewed-count>.',
       );
-    console.log(
-      JSON.stringify(
-        await requestTripCancellation(
-          runtime.db,
-          values.trip,
-          values.actor,
-          values.reason as TripCancellationReason,
-          Number(max),
-        ),
-      ),
+    const requested = await requestTripCancellation(
+      runtime.db,
+      values.trip,
+      values.actor,
+      reason,
+      Number(max),
     );
+    console.log(JSON.stringify(requested));
   }
-  console.log(
-    JSON.stringify(await tripCancellationStatus(runtime.db, values.trip)),
-  );
+  const status = await tripCancellationStatus(runtime.db, values.trip);
+  console.log(JSON.stringify(status));
 } finally {
   await runtime.close();
 }

@@ -49,14 +49,13 @@ try {
     JOIN trip_seats s ON s.trip_id=h.trip_id AND s.position=1`);
   await client.query(`INSERT INTO booking_events(id,booking_id,type,version)
     SELECT gen_random_uuid(),id,'EXPIRED',1 FROM load_history`);
-  const trips = (
+  const { rows: trips } =
     await client.query(`SELECT t.id,t.origin,t.destination,
     (t.departure_at AT TIME ZONE 'Asia/Kolkata')::date::text date,
     (SELECT fare_minor FROM trip_seats WHERE trip_id=t.id AND position=1) fare,
     (SELECT id FROM trip_stops WHERE trip_id=t.id AND role='PICKUP' ORDER BY sequence LIMIT 1) pickup,
     (SELECT id FROM trip_stops WHERE trip_id=t.id AND role='DROP' ORDER BY sequence DESC LIMIT 1) drop
-    FROM trips t JOIN load_trip_ids f ON f.id=t.id ORDER BY f.n LIMIT 1000`)
-  ).rows;
+    FROM trips t JOIN load_trip_ids f ON f.id=t.id ORDER BY f.n LIMIT 1000`);
   await client.query('COMMIT');
   await client.query('ANALYZE');
   const invariants = (await client.query(invariantQuery)).rows[0].value;

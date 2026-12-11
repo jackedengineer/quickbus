@@ -44,22 +44,19 @@ async function stop() {
     }
   await Promise.all(handles.map((h) => h.close()));
 }
-process.once('SIGTERM', () => {
-  void stop().finally(() => process.exit(1));
-});
-process.once('SIGINT', () => {
-  void stop().finally(() => process.exit(1));
-});
+for (const signal of ['SIGTERM', 'SIGINT'])
+  process.once(signal, () => {
+    void stop().finally(() => process.exit(1));
+  });
 try {
   // Refuse to replace another server or accidentally test a pre-existing app.
   for (const port of [3000, 8787, 8788]) {
-    let occupied = false;
-    try {
-      await fetch(`http://127.0.0.1:${port}`, {
-        signal: AbortSignal.timeout(500),
-      });
-      occupied = true;
-    } catch {}
+    const occupied = await fetch(`http://127.0.0.1:${port}`, {
+      signal: AbortSignal.timeout(500),
+    }).then(
+      () => true,
+      () => false,
+    );
     if (occupied) throw new Error('Required fixture port is already in use.');
   }
   await start('pnpm', ['dev'], 'web-api');

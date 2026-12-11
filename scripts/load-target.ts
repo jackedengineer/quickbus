@@ -29,6 +29,7 @@ export function loadTarget() {
   )
     throw Error('Use an explicitly isolated load fixture configuration.');
   return {
+    edge,
     client: new pg.Client({
       connectionString: owner.href,
       connectionTimeoutMillis: 10000,

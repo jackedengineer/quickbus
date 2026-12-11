@@ -24,35 +24,28 @@ await writeFile('apps/api/.dev.vars', runtimeEnvironment, { mode: 0o600 });
 const webPort = process.env.KWIKBUS_WEB_PORT ?? '3000';
 if (!/^[0-9]{4,5}$/.test(webPort) || Number(webPort) > 65535)
   throw new Error('Use a local web port between 1000 and 65535.');
+const pnpm = (...args) => spawn('pnpm', args, { stdio: 'inherit' });
 const children = [
-  spawn(
-    'pnpm',
-    [
-      'exec',
-      'wrangler',
-      'dev',
-      '-c',
-      'apps/api/wrangler.jsonc',
-      '--port',
-      '8787',
-      '--ip',
-      '127.0.0.1',
-    ],
-    { stdio: 'inherit' },
+  pnpm(
+    'exec',
+    'wrangler',
+    'dev',
+    '-c',
+    'apps/api/wrangler.jsonc',
+    '--port',
+    '8787',
+    '--ip',
+    '127.0.0.1',
   ),
-  spawn(
-    'pnpm',
-    [
-      '--filter',
-      '@kwikbus/web',
-      'exec',
-      'vite',
-      '--port',
-      webPort,
-      '--host',
-      '127.0.0.1',
-    ],
-    { stdio: 'inherit' },
+  pnpm(
+    '--filter',
+    '@kwikbus/web',
+    'exec',
+    'vite',
+    '--port',
+    webPort,
+    '--host',
+    '127.0.0.1',
   ),
 ];
 // Wrangler exposes local scheduled events but does not run production crons.

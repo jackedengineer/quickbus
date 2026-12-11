@@ -1,33 +1,25 @@
 import type pg from 'pg';
 
 // Explicitly synthetic, versioned input for owner tooling. Runtime reads rows.
+// Cities: id, name, alias, terminal, stop.
+const cities = [
+  ['bengaluru', 'Bengaluru', 'Bangalore', 'Majestic', 'Silk Board'],
+  ['hyderabad', 'Hyderabad', 'Hyderabad', 'MGBS', 'Gachibowli'],
+  ['chennai', 'Chennai', 'Madras', 'Koyambedu', 'Guindy'],
+  ['pune', 'Pune', 'Poona', 'Swargate', 'Wakad'],
+  ['mumbai', 'Mumbai', 'Bombay', 'Dadar', 'Borivali'],
+];
+// Services: id, origin, destination, operator, hour, fare (paise), travel minutes.
+const services = [
+  ['demo-blr-hyd-20', 'bengaluru', 'hyderabad', 'kwikbus-demo', 20, 74900, 600],
+  ['demo-blr-hyd-22', 'bengaluru', 'hyderabad', 'kwikbus-demo', 22, 89900, 600],
+  ['demo-hyd-blr-21', 'hyderabad', 'bengaluru', 'kwikbus-demo', 21, 79900, 600],
+  ['demo-blr-chn-21', 'bengaluru', 'chennai', 'southern-demo', 21, 64900, 480],
+  ['demo-pnq-bom-18', 'pune', 'mumbai', 'deccan-demo', 18, 49900, 240],
+];
+
 export async function seedCatalog(client: pg.Client) {
-  const cities = [
-    [
-      'bengaluru',
-      'Bengaluru',
-      'Bangalore',
-      'Majestic Demo Terminal',
-      'Silk Board Demo Stop',
-    ],
-    [
-      'hyderabad',
-      'Hyderabad',
-      'Hyderabad',
-      'MGBS Demo Terminal',
-      'Gachibowli Demo Stop',
-    ],
-    [
-      'chennai',
-      'Chennai',
-      'Madras',
-      'Koyambedu Demo Terminal',
-      'Guindy Demo Stop',
-    ],
-    ['pune', 'Pune', 'Poona', 'Swargate Demo Terminal', 'Wakad Demo Stop'],
-    ['mumbai', 'Mumbai', 'Bombay', 'Dadar Demo Terminal', 'Borivali Demo Stop'],
-  ];
-  for (const [id, name, alias, first, second] of cities) {
+  for (const [id, name, alias, terminal, stop] of cities) {
     await client.query(
       'INSERT INTO cities(id,name) VALUES($1,$2) ON CONFLICT DO NOTHING',
       [id, name],
@@ -37,7 +29,8 @@ export async function seedCatalog(client: pg.Client) {
         'INSERT INTO city_aliases(alias,city_id) VALUES($1,$2) ON CONFLICT DO NOTHING',
         [value, id],
       );
-    for (const [index, label] of [first, second].entries())
+    const labels = [`${terminal} Demo Terminal`, `${stop} Demo Stop`];
+    for (const [index, label] of labels.entries())
       await client.query(
         `INSERT INTO stops(id,city_id,name,address) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
         [
@@ -62,45 +55,8 @@ export async function seedCatalog(client: pg.Client) {
   );
   await client.query(`INSERT INTO layout_seats(layout_id,label,position)
     SELECT 'seater-40',((n-1)/4+1)::text||substr('ABCD',(n-1)%4+1,1),n FROM generate_series(1,40) n ON CONFLICT DO NOTHING`);
-  for (const [id, origin, destination, operator, hour, fare, minutes] of [
-    [
-      'demo-blr-hyd-20',
-      'bengaluru',
-      'hyderabad',
-      'kwikbus-demo',
-      20,
-      74900,
-      600,
-    ],
-    [
-      'demo-blr-hyd-22',
-      'bengaluru',
-      'hyderabad',
-      'kwikbus-demo',
-      22,
-      89900,
-      600,
-    ],
-    [
-      'demo-hyd-blr-21',
-      'hyderabad',
-      'bengaluru',
-      'kwikbus-demo',
-      21,
-      79900,
-      600,
-    ],
-    [
-      'demo-blr-chn-21',
-      'bengaluru',
-      'chennai',
-      'southern-demo',
-      21,
-      64900,
-      480,
-    ],
-    ['demo-pnq-bom-18', 'pune', 'mumbai', 'deccan-demo', 18, 49900, 240],
-  ] as const) {
+  for (const service of services) {
+    const [id, origin, destination, operator, hour, fare, minutes] = service;
     const route = `${origin}-${destination}`;
     await client.query(
       'INSERT INTO routes(id,origin_city_id,destination_city_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
