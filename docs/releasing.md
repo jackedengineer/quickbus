@@ -37,7 +37,7 @@ HTTP probes are necessary but do not complete release acceptance. Use the normal
 
 ## Compatible rollback
 
-Use the previous version IDs captured by the release. Review that both versions use the current canonical origin and remain compatible with the additive schema. Never automatically reverse migrations, delete new reservations or restore a database over production.
+Use the previous version IDs captured by the release. Re-running a revision that had already started deploying keeps the versions from its first attempt. Review that both versions use the current canonical origin and remain compatible with the additive schema. Never automatically reverse migrations, delete new reservations or restore a database over production.
 
 ```sh
 pnpm exec wrangler rollback <previous-api-version> -c apps/api/wrangler.jsonc --env production

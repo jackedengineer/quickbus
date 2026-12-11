@@ -1,9 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { parseEnv } from 'node:util';
 import pg from 'pg';
 import { backfillTripCatalog } from './catalog-seed';
 import { invariantQuery } from './recovery-audit';
+import {
+  type RollbackVersions,
+  rollbackVersions,
+  type Versions,
+} from './rollback-versions';
 
 const canonical = 'https://kwikbus.jacked.dev';
 const git = (...args: string[]) =>
@@ -143,13 +149,11 @@ const client = new pg.Client({
   connectionTimeoutMillis: 10000,
 });
 await client.connect();
-const evidence: {
+const evidence: RollbackVersions & {
   revision: string;
   ciRun: string;
   startedAt: string;
-  previous?: { api: string; web: string };
-  deployed?: { api: string; web: string };
-  recoveryApi?: string;
+  deployed?: Versions;
   state: string;
   financialAndInventoryAudit?: Record<string, number>;
 } = {
@@ -168,7 +172,10 @@ try {
   );
   if (!lock.rows[0].locked)
     throw new Error('Another production release is running.');
-  evidence.previous = activeVersions();
+  const earlier = existsSync(filename)
+    ? JSON.parse(await readFile(filename, 'utf8'))
+    : undefined;
+  Object.assign(evidence, rollbackVersions(activeVersions(), earlier));
   await save();
   run('pnpm', ['check'], { CLOUDFLARE_ENV: 'production' });
   run('pnpm', ['cf:check']);
@@ -255,7 +262,8 @@ try {
 } catch (error) {
   evidence.state =
     'failed; inspect completed steps before deliberate compatible rollback';
-  await save();
+  // Until they are known, the file on disk is another attempt's only record.
+  if (evidence.previous) await save();
   throw error;
 } finally {
   await client.end();
